@@ -323,3 +323,64 @@ it("strictly validates recovery inputs and enforces the shared password policy",
     }).success,
   ).toBe(true);
 });
+
+describe("advanced canonical tasks", () => {
+  it("validates effort, scoped label inputs and allowlisted ordering", async () => {
+    const d = await import("../src/domain-input");
+    expect(
+      d.taskCreate.safeParse({ title: "Task", estimatedMinutes: -1 }).success,
+    ).toBe(false);
+    expect(
+      d.taskCreate.safeParse({ title: "Task", estimatedMinutes: 45 }).success,
+    ).toBe(true);
+    expect(
+      d.labelDefinition.safeParse({ name: "Urgent", color: "url(evil)" })
+        .success,
+    ).toBe(false);
+    expect(
+      d.workflowEdit.safeParse({ version: 1, category: "DONE" }).success,
+    ).toBe(false);
+    expect(d.taskQuery.safeParse({ sort: "passwordHash" }).success).toBe(false);
+  });
+  it("enforces finish-to-start completion and date compatibility", async () => {
+    const { validateFinishToStart } = await import("../src/task-graph");
+    const predecessor = {
+      status: "TODO" as const,
+      completedAt: null,
+      startAt: null,
+      dueAt: new Date("2030-01-02T16:59:59.999Z"),
+    };
+    const successor = {
+      status: "TODO" as const,
+      completedAt: null,
+      startAt: new Date("2030-01-02T17:00:00Z"),
+      dueAt: null,
+    };
+    expect(() => validateFinishToStart(predecessor, successor)).not.toThrow();
+    expect(() =>
+      validateFinishToStart(predecessor, {
+        ...successor,
+        status: "IN_PROGRESS",
+      }),
+    ).toThrow();
+    expect(() =>
+      validateFinishToStart(
+        { ...predecessor, status: "DONE", completedAt: new Date() },
+        { ...successor, status: "IN_PROGRESS" },
+      ),
+    ).not.toThrow();
+    expect(() =>
+      validateFinishToStart(predecessor, {
+        ...successor,
+        startAt: new Date("2030-01-01T17:00:00Z"),
+      }),
+    ).toThrow();
+    expect(() =>
+      validateFinishToStart(predecessor, {
+        ...successor,
+        startAt: null,
+        dueAt: new Date("2030-01-01T16:59:59.999Z"),
+      }),
+    ).not.toThrow();
+  });
+});

@@ -1,3 +1,7 @@
+import {
+  TaskRelationsController,
+  TaskConfigurationController,
+} from "./task-advanced.controller";
 import "reflect-metadata";
 import { Module, RequestMethod } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -32,6 +36,8 @@ import { TaskController, MyTasksController } from "./task.controller";
 import { TaskService } from "./task.service";
 import { RecoveryController } from "./recovery.controller";
 import { RecoveryService } from "./recovery.service";
+import { PersonalViewController } from "./personal-view.controller";
+import { PersonalViewService } from "./personal-view.service";
 export async function createApp(env: Env) {
   @Module({
     imports: [
@@ -50,9 +56,12 @@ export async function createApp(env: Env) {
       }),
     ],
     controllers: [
+      TaskRelationsController,
+      TaskConfigurationController,
       RecoveryController,
       TaskController,
       MyTasksController,
+      PersonalViewController,
       ProjectController,
       AuthController,
       WorkspaceController,
@@ -63,6 +72,7 @@ export async function createApp(env: Env) {
     providers: [
       RecoveryService,
       TaskService,
+      PersonalViewService,
       ProjectService,
       PrismaService,
       AuthService,
@@ -92,7 +102,7 @@ export async function createApp(env: Env) {
   app.enableCors({
     origin: env.WEB_ORIGIN,
     credentials: true,
-    methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
   });
   app.setGlobalPrefix("api");

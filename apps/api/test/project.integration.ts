@@ -349,11 +349,49 @@ async function run() {
           workspaceId: wid,
           projectId: p.id,
           title: "Done",
+          workflowStatusId: (
+            await db.projectTaskStatus.findFirstOrThrow({
+              where: {
+                projectId: p.id,
+                workspaceId: wid,
+                category: "DONE",
+                isDefault: true,
+              },
+            })
+          ).id,
           status: "DONE",
           completedAt: new Date(),
         },
-        { workspaceId: wid, projectId: p.id, title: "Open 1" },
-        { workspaceId: wid, projectId: p.id, title: "Open 2" },
+        {
+          workspaceId: wid,
+          projectId: p.id,
+          title: "Open 1",
+          workflowStatusId: (
+            await db.projectTaskStatus.findFirstOrThrow({
+              where: {
+                projectId: p.id,
+                workspaceId: wid,
+                category: "TODO",
+                isDefault: true,
+              },
+            })
+          ).id,
+        },
+        {
+          workspaceId: wid,
+          projectId: p.id,
+          title: "Open 2",
+          workflowStatusId: (
+            await db.projectTaskStatus.findFirstOrThrow({
+              where: {
+                projectId: p.id,
+                workspaceId: wid,
+                category: "TODO",
+                isDefault: true,
+              },
+            })
+          ).id,
+        },
       ],
     });
     p = await get();

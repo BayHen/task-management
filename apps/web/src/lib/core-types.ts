@@ -40,6 +40,65 @@ export type PageResult<T> = {
   page: number;
   pageSize: number;
 };
+export type PersonalTaskView =
+  | "all"
+  | "today"
+  | "upcoming"
+  | "overdue"
+  | "unscheduled"
+  | "completed";
+export type PersonalTaskSettings = {
+  view: PersonalTaskView;
+  groupBy: "none" | "project" | "priority" | "status";
+  search: string;
+  status: string | null;
+  priority: string | null;
+  dueAfter: string | null;
+  dueBefore: string | null;
+  overdue: boolean;
+  rootOnly: boolean;
+  effortMin: number | null;
+  effortMax: number | null;
+  sort: string;
+  direction: "asc" | "desc";
+  columnOrder: string[];
+  hiddenColumns: string[];
+  columnWidths: Record<string, number>;
+};
+export type SavedTaskView = {
+  id: string;
+  name: string;
+  settings: PersonalTaskSettings;
+};
+export type PersonalViews = {
+  views: SavedTaskView[];
+  preference: { settings: PersonalTaskSettings; activeViewId: string | null };
+};
+export const defaultPersonalTaskSettings: PersonalTaskSettings = {
+  view: "all",
+  groupBy: "none",
+  search: "",
+  status: null,
+  priority: null,
+  dueAfter: null,
+  dueBefore: null,
+  overdue: false,
+  rootOnly: false,
+  effortMin: null,
+  effortMax: null,
+  sort: "position",
+  direction: "asc",
+  columnOrder: [
+    "title",
+    "workflow",
+    "priority",
+    "assignees",
+    "dueAt",
+    "estimatedMinutes",
+  ],
+  hiddenColumns: [],
+  columnWidths: {},
+};
 export type WorkspaceMember = {
   userId: string;
   role: string;
@@ -62,30 +121,40 @@ export const projectTransitions: Record<string, string[]> = {
 };
 export function dateInput(value: string | null | undefined) {
   if (!value) return "";
-  const date = new Date(value);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Ho_Chi_Minh",
+  }).format(new Date(value));
 }
 export function dateValue(value: FormDataEntryValue | null, end = false) {
   if (!value) return null;
-  const [year, month, day] = String(value).split("-").map(Number);
   return new Date(
-    year!,
-    month! - 1,
-    day!,
-    end ? 23 : 0,
-    end ? 59 : 0,
-    end ? 59 : 0,
-    end ? 999 : 0,
+    String(value) + (end ? "T23:59:59.999+07:00" : "T00:00:00+07:00"),
   ).toISOString();
 }
 export function displayDate(value: string | null, locale: string) {
   return value
-    ? new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(
-        new Date(value),
-      )
+    ? new Intl.DateTimeFormat(locale, {
+        dateStyle: "medium",
+        timeZone: "Asia/Ho_Chi_Minh",
+      }).format(new Date(value))
     : "—";
 }
-export type Task = {
+export type TaskSummary = {
+  parentId: string | null;
+  parent: { id: string; title: string; status: string } | null;
+  estimatedMinutes: number | null;
+  workflowStatusId: string;
+  workflowStatus: WorkflowStatus;
+  labels: { labelId: string; label: TaskLabel }[];
+  checklistProgress: number;
+  checklistTotal: number;
+  checklistCompleted: number;
+  subtaskProgress: number;
+  subtaskTotal: number;
+  subtaskCompleted: number;
+  progress: number;
+  blockedBy: string[];
+  dependencyIds: string[];
   id: string;
   workspaceId: string;
   projectId: string;
@@ -109,6 +178,12 @@ export type Task = {
     member: { membership: { user: { id: string; name: string } } };
   }[];
 };
+export type Task = TaskSummary & {
+  checklists: TaskChecklist[];
+  predecessors: { predecessorId: string; predecessor: RelatedTask }[];
+  successors: { successorId: string; successor: RelatedTask }[];
+};
+
 export const taskStatuses = [
   "TODO",
   "IN_PROGRESS",
@@ -123,3 +198,51 @@ export const taskTransitions: Record<string, string[]> = {
   BLOCKED: ["TODO", "IN_PROGRESS"],
   DONE: ["IN_PROGRESS"],
 };
+
+export type WorkflowStatus = {
+  id: string;
+  name: string;
+  color: string;
+  category: string;
+  position: number;
+  version: number;
+  isDefault: boolean;
+};
+export type TaskLabel = {
+  id: string;
+  name: string;
+  color: string;
+  version: number;
+};
+export type TaskChecklist = {
+  id: string;
+  name: string;
+  position: number;
+  items: {
+    id: string;
+    text: string;
+    completedAt: string | null;
+    position: number;
+  }[];
+};
+export type RelatedTask = {
+  id: string;
+  title: string;
+  status: string;
+  startAt: string | null;
+  dueAt: string | null;
+  completedAt: string | null;
+};
+export type TaskConfiguration = {
+  statuses: WorkflowStatus[];
+  labels: TaskLabel[];
+  canManage: boolean;
+};
+export function workflowName(
+  status: WorkflowStatus,
+  text: Record<string, string>,
+) {
+  return status.isDefault && status.name === status.category
+    ? (text[status.category] ?? status.name)
+    : status.name;
+}

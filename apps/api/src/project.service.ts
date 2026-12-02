@@ -1,3 +1,4 @@
+import { defaultTaskStatuses } from "./task-workflow";
 import {
   BadRequestException,
   ConflictException,
@@ -181,6 +182,9 @@ export class ProjectService {
           workspaceId: wid,
           members: { create: { userId: ownerId } },
         },
+      });
+      await tx.projectTaskStatus.createMany({
+        data: defaultTaskStatuses(p.id, wid),
       });
       await this.audit(tx, wid, p.id, uid, "project.created");
       return p;

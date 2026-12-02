@@ -74,6 +74,8 @@ model Membership {
 
   ownedProjects  Project[]       @relation("ProjectOwner")
   projectMembers ProjectMember[]
+  savedTaskViews SavedTaskView[]
+  taskViewPreference TaskViewPreference?
 
   @@id([userId, workspaceId])
   @@index([workspaceId])
@@ -94,27 +96,54 @@ model Session {
   @@index([familyId])
 }
 
+model SavedTaskView {
+  id          String     @id @default(uuid()) @db.Uuid
+  userId      String     @db.Uuid
+  workspaceId String     @db.Uuid
+  name        String     @db.VarChar(80)
+  settings    Json
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  membership  Membership @relation(fields: [userId, workspaceId], references: [userId, workspaceId], onDelete: Cascade)
+
+  @@unique([userId, workspaceId, name])
+  @@index([workspaceId, userId, createdAt])
+}
+
+model TaskViewPreference {
+  userId       String     @db.Uuid
+  workspaceId  String     @db.Uuid
+  settings     Json
+  activeViewId String?    @db.Uuid
+  updatedAt    DateTime   @updatedAt
+  membership   Membership @relation(fields: [userId, workspaceId], references: [userId, workspaceId], onDelete: Cascade)
+
+  @@id([userId, workspaceId])
+}
+
 model Project {
-  id          String            @id @default(uuid()) @db.Uuid
-  workspaceId String            @db.Uuid
-  name        String
-  description String            @default("")
-  ownerId     String            @db.Uuid
-  status      ProjectStatus     @default(PLANNED)
-  priority    Priority          @default(MEDIUM)
-  visibility  ProjectVisibility @default(WORKSPACE)
-  startAt     DateTime?
-  dueAt       DateTime?
-  archivedAt  DateTime?
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @default(now()) @updatedAt
-  version     Int               @default(1)
-  workspace   Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  owner       Membership        @relation("ProjectOwner", fields: [ownerId, workspaceId], references: [userId, workspaceId], onDelete: NoAction)
-  members     ProjectMember[]
-  milestones  Milestone[]
-  tasks       Task[]
-  auditLogs   AuditLog[]
+  id           String              @id @default(uuid()) @db.Uuid
+  workspaceId  String              @db.Uuid
+  name         String
+  description  String              @default("")
+  ownerId      String              @db.Uuid
+  status       ProjectStatus       @default(PLANNED)
+  priority     Priority            @default(MEDIUM)
+  visibility   ProjectVisibility   @default(WORKSPACE)
+  startAt      DateTime?
+  dueAt        DateTime?
+  archivedAt   DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @default(now()) @updatedAt
+  version      Int                 @default(1)
+  workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  owner        Membership          @relation("ProjectOwner", fields: [ownerId, workspaceId], references: [userId, workspaceId], onDelete: NoAction)
+  members      ProjectMember[]
+  milestones   Milestone[]
+  tasks        Task[]
+  auditLogs    AuditLog[]
+  taskStatuses ProjectTaskStatus[]
+  labels       Label[]
 
   @@unique([id, workspaceId])
   @@index([workspaceId, archivedAt, status, createdAt])
@@ -149,27 +178,39 @@ model Milestone {
 }
 
 model Task {
-  id          String         @id @default(uuid()) @db.Uuid
-  workspaceId String         @db.Uuid
-  projectId   String         @db.Uuid
-  title       String
-  description String         @default("")
-  status      TaskStatus     @default(TODO)
-  priority    Priority       @default(MEDIUM)
-  startAt     DateTime?
-  dueAt       DateTime?
-  completedAt DateTime?
-  position    Int            @default(0)
-  createdById String?        @db.Uuid
-  createdBy   User?          @relation(fields: [createdById], references: [id], onDelete: SetNull)
-  deletedAt   DateTime?
-  version     Int            @default(1)
-  createdAt   DateTime       @default(now())
-  updatedAt   DateTime       @default(now()) @updatedAt
-  project     Project        @relation(fields: [projectId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
-  assignees   TaskAssignee[]
+  id               String            @id @default(uuid()) @db.Uuid
+  workspaceId      String            @db.Uuid
+  projectId        String            @db.Uuid
+  title            String
+  description      String            @default("")
+  status           TaskStatus        @default(TODO)
+  priority         Priority          @default(MEDIUM)
+  startAt          DateTime?
+  dueAt            DateTime?
+  completedAt      DateTime?
+  position         Int               @default(0)
+  createdById      String?           @db.Uuid
+  createdBy        User?             @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  deletedAt        DateTime?
+  version          Int               @default(1)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @default(now()) @updatedAt
+  project          Project           @relation(fields: [projectId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  assignees        TaskAssignee[]
+  parentId         String?           @db.Uuid
+  parent           Task?             @relation("TaskHierarchy", fields: [parentId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: NoAction, onUpdate: NoAction)
+  children         Task[]            @relation("TaskHierarchy")
+  workflowStatusId String            @db.Uuid
+  workflowStatus   ProjectTaskStatus @relation(fields: [workflowStatusId, projectId, workspaceId, status], references: [id, projectId, workspaceId, category], onDelete: NoAction, onUpdate: NoAction)
+  estimatedMinutes Int?
+  labels           TaskLabel[]
+  checklists       Checklist[]
+  predecessors     TaskDependency[]  @relation("Successor")
+  successors       TaskDependency[]  @relation("Predecessor")
 
   @@unique([id, projectId, workspaceId])
+  @@index([parentId, projectId, workspaceId])
+  @@index([workflowStatusId, projectId, workspaceId, position, id])
   @@index([workspaceId, completedAt, dueAt])
   @@index([projectId, workspaceId])
   @@index([workspaceId, deletedAt, status, dueAt])
@@ -230,4 +271,89 @@ model PasswordResetToken {
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+model ProjectTaskStatus {
+  id          String     @id @default(uuid()) @db.Uuid
+  projectId   String     @db.Uuid
+  workspaceId String     @db.Uuid
+  name        String
+  color       String     @default("#64748b")
+  category    TaskStatus
+  position    Int        @default(0)
+  isDefault   Boolean    @default(false)
+  version     Int        @default(1)
+  project     Project    @relation(fields: [projectId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  tasks       Task[]
+
+  @@unique([id, projectId, workspaceId, category])
+  @@unique([projectId, workspaceId, name])
+  @@index([projectId, workspaceId, position, id])
+}
+
+model Label {
+  id          String      @id @default(uuid()) @db.Uuid
+  projectId   String      @db.Uuid
+  workspaceId String      @db.Uuid
+  name        String
+  color       String      @default("#64748b")
+  version     Int         @default(1)
+  project     Project     @relation(fields: [projectId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  tasks       TaskLabel[]
+
+  @@unique([id, projectId, workspaceId])
+  @@unique([projectId, workspaceId, name])
+}
+
+model TaskLabel {
+  taskId      String @db.Uuid
+  labelId     String @db.Uuid
+  projectId   String @db.Uuid
+  workspaceId String @db.Uuid
+  task        Task   @relation(fields: [taskId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade, onUpdate: NoAction)
+  label       Label  @relation(fields: [labelId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade)
+
+  @@id([taskId, labelId])
+  @@index([labelId, projectId, workspaceId])
+}
+
+model Checklist {
+  id          String          @id @default(uuid()) @db.Uuid
+  taskId      String          @db.Uuid
+  projectId   String          @db.Uuid
+  workspaceId String          @db.Uuid
+  name        String
+  position    Int             @default(0)
+  task        Task            @relation(fields: [taskId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade, onUpdate: NoAction)
+  items       ChecklistItem[]
+
+  @@unique([id, taskId, projectId, workspaceId])
+  @@index([taskId, projectId, workspaceId, position, id])
+}
+
+model ChecklistItem {
+  id          String    @id @default(uuid()) @db.Uuid
+  checklistId String    @db.Uuid
+  taskId      String    @db.Uuid
+  projectId   String    @db.Uuid
+  workspaceId String    @db.Uuid
+  text        String
+  completedAt DateTime?
+  position    Int       @default(0)
+  checklist   Checklist @relation(fields: [checklistId, taskId, projectId, workspaceId], references: [id, taskId, projectId, workspaceId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([checklistId, position, id])
+  @@index([taskId, projectId, workspaceId])
+}
+
+model TaskDependency {
+  predecessorId String @db.Uuid
+  successorId   String @db.Uuid
+  projectId     String @db.Uuid
+  workspaceId   String @db.Uuid
+  predecessor   Task   @relation("Predecessor", fields: [predecessorId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade, onUpdate: NoAction)
+  successor     Task   @relation("Successor", fields: [successorId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([predecessorId, successorId])
+  @@index([successorId, projectId, workspaceId])
 }

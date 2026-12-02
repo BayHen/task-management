@@ -1,3 +1,4 @@
+import { defaultTaskStatuses } from "../src/task-workflow";
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -313,12 +314,24 @@ async function run() {
         ).id,
       },
     });
+    await db.projectTaskStatus.createMany({
+      data: defaultTaskStatuses(project.id, wid),
+    });
+    const todoWorkflow = await db.projectTaskStatus.findFirstOrThrow({
+      where: {
+        projectId: project.id,
+        workspaceId: wid,
+        category: "TODO",
+        isDefault: true,
+      },
+    });
     await assert.rejects(
       db.task.create({
         data: {
           workspaceId: workspaces[1]!,
           projectId: project.id,
           title: "Must fail",
+          workflowStatusId: todoWorkflow.id,
         },
       }),
       (error) =>
@@ -332,6 +345,7 @@ async function run() {
         workspaceId: wid,
         projectId: project.id,
         title: "Valid same-tenant task",
+        workflowStatusId: todoWorkflow.id,
       },
     });
     for (const role of ["OWNER", "MANAGER", "MEMBER", "VIEWER"] as const) {

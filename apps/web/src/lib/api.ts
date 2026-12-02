@@ -164,7 +164,7 @@ export async function api<T>(
   path: string,
   body?: unknown,
   retry = true,
-  method?: "GET" | "POST" | "PATCH" | "DELETE",
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
 ): Promise<T> {
   ensureCoordination();
   if (logoutPending && !publicAuth.has(path)) throw new LogoutPendingError();

@@ -8,8 +8,8 @@
     "start": "node dist/main.js",
     "lint": "eslint src test",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run test/unit.test.ts",
-    "test:integration": "tsc -p tsconfig.test.json && node .test-build/test/integration.js && node .test-build/test/workspace.integration.js && node .test-build/test/project.integration.js && node .test-build/test/task.integration.js && node .test-build/test/recovery.integration.js",
+    "test": "vitest run test/unit.test.ts test/personal-task.test.ts",
+    "test:integration": "tsc -p tsconfig.test.json && node .test-build/test/integration.js && node .test-build/test/workspace.integration.js && node .test-build/test/project.integration.js && node .test-build/test/task.integration.js && node .test-build/test/recovery.integration.js && node .test-build/test/advanced-task.integration.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy"
   },

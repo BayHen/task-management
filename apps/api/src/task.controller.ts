@@ -36,6 +36,14 @@ export class TaskController {
   ) {
     return this.service.create(w, p, r.user.id, b);
   }
+  @Post("bulk") bulk(
+    @Req() r: AuthRequest,
+    @Param("wid", new ParseUUIDPipe()) w: string,
+    @Param("pid", new ParseUUIDPipe()) p: string,
+    @Body() b: unknown,
+  ) {
+    return this.service.bulk(w, p, r.user.id, b);
+  }
   @Get(":tid") get(
     @Req() r: AuthRequest,
     @Param("wid", new ParseUUIDPipe()) w: string,

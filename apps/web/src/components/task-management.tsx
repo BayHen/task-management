@@ -1,23 +1,35 @@
 "use client";
-import { useState } from "react";
+import { TaskGantt } from "./task-gantt";
+import { TaskCalendar, calendarDate, calendarDayKey } from "./task-calendar";
+import { KanbanBoard } from "./kanban-board";
+import { AdvancedTaskDetails } from "./advanced-task";
+import { Fragment, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, ArrowUp, ArrowDown, ListTodo } from "lucide-react";
 import { api } from "@/lib/api";
 import { CoreText, message } from "@/lib/core-dictionary";
 import { usePreferences } from "@/lib/store";
 import {
   Task,
+  TaskSummary,
   Project,
   ProjectMember,
   PageResult,
   priorities,
   taskStatuses,
   taskTransitions,
+  TaskConfiguration,
+  WorkflowStatus,
+  workflowName,
   dateInput,
   dateValue,
   displayDate,
+  PersonalTaskSettings,
+  PersonalTaskView,
+  PersonalViews,
+  defaultPersonalTaskSettings,
 } from "@/lib/core-types";
 import { ManagementShell, ManagementContext } from "./management-shell";
 import { CoreDialog, Field } from "./core-form";
@@ -55,7 +67,17 @@ function AssigneeFields({
     </fieldset>
   );
 }
-function TaskFields({ t, task }: { t: CoreText; task?: Task }) {
+function TaskFields({
+  t,
+  task,
+  initialDate,
+  calendarDates = false,
+}: {
+  t: CoreText;
+  task?: Task;
+  initialDate?: string;
+  calendarDates?: boolean;
+}) {
   return (
     <>
       <Field
@@ -72,6 +94,16 @@ function TaskFields({ t, task }: { t: CoreText; task?: Task }) {
         value={task?.description}
         maxLength={5000}
       />
+      <Field name="estimatedMinutes" label={t.estimatedMinutes}>
+        <input
+          name="estimatedMinutes"
+          type="number"
+          min={0}
+          max={10000000}
+          step={1}
+          defaultValue={task?.estimatedMinutes ?? ""}
+        />
+      </Field>
       <div className="core-split">
         <Field name="priority" label={t.priority}>
           <select name="priority" defaultValue={task?.priority ?? "MEDIUM"}>
@@ -86,26 +118,47 @@ function TaskFields({ t, task }: { t: CoreText; task?: Task }) {
           name="startAt"
           label={t.startAt}
           type="date"
-          value={dateInput(task?.startAt)}
+          value={
+            initialDate ??
+            (calendarDates
+              ? calendarDayKey(task?.startAt)
+              : dateInput(task?.startAt))
+          }
         />
         <Field
           name="dueAt"
           label={t.dueAt}
           type="date"
-          value={dateInput(task?.dueAt)}
+          value={
+            initialDate ??
+            (calendarDates
+              ? calendarDayKey(task?.dueAt)
+              : dateInput(task?.dueAt))
+          }
         />
       </div>
     </>
   );
 }
-function taskBody(form: HTMLFormElement) {
+function taskBody(form: HTMLFormElement, calendarDates = false) {
   const f = new FormData(form);
+  const estimate = f.get("estimatedMinutes");
   return {
+    estimatedMinutes:
+      estimate === null || estimate === "" ? null : Number(estimate),
     title: f.get("title"),
     description: f.get("description"),
     priority: f.get("priority"),
-    startAt: dateValue(f.get("startAt")),
-    dueAt: dateValue(f.get("dueAt"), true),
+    startAt: calendarDates
+      ? f.get("startAt")
+        ? calendarDate(String(f.get("startAt")))
+        : null
+      : dateValue(f.get("startAt")),
+    dueAt: calendarDates
+      ? f.get("dueAt")
+        ? calendarDate(String(f.get("dueAt")), true)
+        : null
+      : dateValue(f.get("dueAt"), true),
   };
 }
 export function ProjectTasks({
@@ -117,8 +170,100 @@ export function ProjectTasks({
 export function MyTasks({ workspaceId }: { workspaceId: string }) {
   return (
     <ManagementShell workspaceId={workspaceId} title="myTasks">
-      {(ctx) => <TaskList key={ctx.wid} {...ctx} />}
+      {(ctx) => <MyTaskList key={ctx.wid} {...ctx} />}
     </ManagementShell>
+  );
+}
+function MyTaskList(ctx: ManagementContext) {
+  const views = useQuery({
+    queryKey: ["my-task-views", ctx.wid],
+    queryFn: () => api<PersonalViews>(`/workspaces/${ctx.wid}/my-task-views`),
+  });
+  if (views.isPending) return <p role="status">{ctx.t.loading}</p>;
+  if (views.error)
+    return (
+      <p role="alert">
+        {message(ctx.t, views.error)}{" "}
+        <Button onClick={() => void views.refetch()}>{ctx.t.retry}</Button>
+      </p>
+    );
+  return <TaskList {...ctx} personalViews={views.data} />;
+}
+function SheetSubtasks({
+  base,
+  task,
+  t,
+  onOpen,
+}: {
+  base: string;
+  task: TaskSummary;
+  t: CoreText;
+  onOpen: (id: string, opener: HTMLElement) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [page, setPage] = useState(1);
+  const params = new URLSearchParams({
+    parentId: task.id,
+    page: String(page),
+    pageSize: "20",
+  });
+  const children = useQuery({
+    queryKey: ["tasks", task.workspaceId, task.projectId, params.toString()],
+    queryFn: () => api<PageResult<TaskSummary>>(base + "?" + params),
+    enabled: expanded,
+  });
+  return (
+    <details
+      className="task-sheet-subtasks"
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
+      <summary>
+        {t.subtasks} · {task.subtaskCompleted}/{task.subtaskTotal}
+      </summary>
+      {expanded &&
+        (children.isPending ? (
+          <p role="status">{t.loading}</p>
+        ) : children.error ? (
+          <p role="alert">
+            {message(t, children.error)}{" "}
+            <Button onClick={() => void children.refetch()}>{t.retry}</Button>
+          </p>
+        ) : (
+          <>
+            <ul>
+              {children.data.items.map((child) => (
+                <li key={child.id}>
+                  <button
+                    type="button"
+                    className="task-sort"
+                    onClick={(event) => onOpen(child.id, event.currentTarget)}
+                  >
+                    {child.title}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {(page > 1 || children.data.total > page * 20) && (
+              <div className="task-order">
+                <Button
+                  variant="ghost"
+                  disabled={page === 1}
+                  onClick={() => setPage(page - 1)}
+                >
+                  {t.previous}
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={children.data.total <= page * 20}
+                  onClick={() => setPage(page + 1)}
+                >
+                  {t.next}
+                </Button>
+              </div>
+            )}
+          </>
+        ))}
+    </details>
   );
 }
 function TaskList({
@@ -127,19 +272,99 @@ function TaskList({
   userId,
   t,
   project,
-}: ManagementContext & { project?: Project }) {
+  personalViews,
+}: ManagementContext & { project?: Project; personalViews?: PersonalViews }) {
   const client = useQueryClient();
   const router = useRouter();
   const { locale } = usePreferences();
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("");
-  const [priority, setPriority] = useState("");
+  const [titleEdit, setTitleEdit] = useState<{
+    id: string;
+    version: number;
+    title: string;
+  } | null>(null);
+  const columns = [
+    ["title", t.title],
+    ["workflow", t.status],
+    ["priority", t.priority],
+    ["assignees", t.assignees],
+    ["dueAt", t.dueAt],
+    ["estimatedMinutes", t.estimatedMinutes],
+  ] as const;
+  const initial =
+    personalViews?.preference.settings ?? defaultPersonalTaskSettings;
+  const [columnOrder, setColumnOrder] = useState(() => initial.columnOrder);
+  function moveColumn(index: number, delta: number) {
+    const next = [...columnOrder];
+    const target = index + delta;
+    if (index < 1 || target < 1 || target >= next.length) return;
+    [next[index], next[target]] = [next[target]!, next[index]!];
+    setColumnOrder(next);
+  }
+  const [hiddenColumns, setHiddenColumns] = useState<string[]>(
+    initial.hiddenColumns,
+  );
+  const [columnWidths, setColumnWidths] = useState<Record<string, number>>(
+    initial.columnWidths,
+  );
+  function visible(key: string) {
+    return !hiddenColumns.includes(key);
+  }
+  const visibleDataColumns = columnOrder
+    .filter((key) => key !== "title")
+    .filter((key) => visible(key));
+  function columnStyle(key: string) {
+    const width = columnWidths[key];
+    return width ? { width, minWidth: width } : undefined;
+  }
+  const [kanban, setKanban] = useState(false);
+  const [calendar, setCalendar] = useState(false);
+  const [gantt, setGantt] = useState(false);
+  const [calendarCreate, setCalendarCreate] = useState<string | null>(null);
+  const [columnPages, setColumnPages] = useState<{
+    key: string;
+    pages: Record<string, number>;
+  }>({ key: "", pages: {} });
+  const [quickColumn, setQuickColumn] = useState<string | null>(null);
+  const [search, setSearch] = useState(initial.search);
+  const [status, setStatus] = useState(initial.status ?? "");
+  const [priority, setPriority] = useState(initial.priority ?? "");
   const [assignee, setAssignee] = useState("");
-  const [overdue, setOverdue] = useState(false);
+  const [overdue, setOverdue] = useState(initial.overdue);
   const [trash, setTrash] = useState(false);
-  const [dueAfter, setDueAfter] = useState("");
-  const [dueBefore, setDueBefore] = useState("");
+  const [dueAfter, setDueAfter] = useState(initial.dueAfter ?? "");
+  const [dueBefore, setDueBefore] = useState(initial.dueBefore ?? "");
   const [page, setPage] = useState(1);
+  const [workflowFilter, setWorkflowFilter] = useState("");
+  const [labelFilter, setLabelFilter] = useState("");
+  const [rootOnly, setRootOnly] = useState(initial.rootOnly);
+  const [sort, setSort] = useState(initial.sort);
+  const [direction, setDirection] = useState<string>(initial.direction);
+  const [personalView, setPersonalView] = useState<PersonalTaskView>(
+    initial.view,
+  );
+  const [groupBy, setGroupBy] = useState(initial.groupBy);
+  const [activeViewId, setActiveViewId] = useState(
+    personalViews?.preference.activeViewId ?? "",
+  );
+  const [viewName, setViewName] = useState("");
+  const [viewBusy, setViewBusy] = useState(false);
+  const [viewError, setViewError] = useState("");
+  const [viewNotice, setViewNotice] = useState(false);
+  const [viewDeleting, setViewDeleting] = useState(false);
+  const [effortMin, setEffortMin] = useState(
+    initial.effortMin?.toString() ?? "",
+  );
+  const [effortMax, setEffortMax] = useState(
+    initial.effortMax?.toString() ?? "",
+  );
+  const configuration = useQuery({
+    queryKey: ["task-configuration", wid, project?.id],
+    queryFn: () =>
+      api<TaskConfiguration>(
+        `/workspaces/${wid}/projects/${project!.id}/task-configuration`,
+      ),
+    enabled: !!project,
+  });
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -153,6 +378,13 @@ function TaskList({
     (project.canManage || project.members.some((m) => m.userId === userId));
   const params = new URLSearchParams({
     search,
+    sort,
+    direction,
+    ...(workflowFilter ? { workflowStatusId: workflowFilter } : {}),
+    ...(labelFilter ? { labelId: labelFilter } : {}),
+    ...(rootOnly ? { parentId: "root" } : {}),
+    ...(effortMin !== "" ? { effortMin } : {}),
+    ...(effortMax !== "" ? { effortMax } : {}),
     page: String(page),
     pageSize: "20",
     ...(status ? { status } : {}),
@@ -162,7 +394,176 @@ function TaskList({
     ...(trash ? { deleted: "true" } : {}),
     ...(dueAfter ? { dueAfter: String(dateValue(dueAfter)) } : {}),
     ...(dueBefore ? { dueBefore: String(dateValue(dueBefore, true)) } : {}),
+    ...(!project ? { view: personalView } : {}),
   });
+  const viewsBase = `/workspaces/${wid}/my-task-views`;
+  function settings(): PersonalTaskSettings {
+    return {
+      view: personalView,
+      groupBy,
+      search,
+      status: status || null,
+      priority: priority || null,
+      dueAfter: dueAfter || null,
+      dueBefore: dueBefore || null,
+      overdue,
+      rootOnly,
+      effortMin: effortMin === "" ? null : Number(effortMin),
+      effortMax: effortMax === "" ? null : Number(effortMax),
+      sort,
+      direction: direction as "asc" | "desc",
+      columnOrder,
+      hiddenColumns,
+      columnWidths,
+    };
+  }
+  function applySettings(next: PersonalTaskSettings, id = "") {
+    setPersonalView(next.view);
+    setGroupBy(next.groupBy);
+    setSearch(next.search);
+    setStatus(next.status ?? "");
+    setPriority(next.priority ?? "");
+    setDueAfter(next.dueAfter ?? "");
+    setDueBefore(next.dueBefore ?? "");
+    setOverdue(next.overdue);
+    setRootOnly(next.rootOnly);
+    setEffortMin(next.effortMin?.toString() ?? "");
+    setEffortMax(next.effortMax?.toString() ?? "");
+    setSort(next.sort);
+    setDirection(next.direction);
+    setColumnOrder(next.columnOrder);
+    setHiddenColumns(next.hiddenColumns);
+    setColumnWidths(next.columnWidths);
+    setActiveViewId(id);
+    setPage(1);
+  }
+  async function persistPreference(
+    next: PersonalTaskSettings,
+    id = activeViewId,
+  ) {
+    setViewBusy(true);
+    setViewError("");
+    setViewNotice(false);
+    try {
+      await api(
+        viewsBase + "/preference",
+        { settings: next, activeViewId: id || null },
+        true,
+        "PUT",
+      );
+      await client.invalidateQueries({ queryKey: ["my-task-views", wid] });
+      setViewNotice(true);
+    } catch (error) {
+      setViewError(message(t, error));
+    } finally {
+      setViewBusy(false);
+    }
+  }
+  async function saveView() {
+    let created = false;
+    setViewBusy(true);
+    setViewError("");
+    setViewNotice(false);
+    try {
+      const next = settings();
+      const view = await api<{ id: string }>(viewsBase, {
+        name: viewName.trim(),
+        settings: next,
+      });
+      created = true;
+      setActiveViewId(view.id);
+      await api(
+        viewsBase + "/preference",
+        { settings: next, activeViewId: view.id },
+        true,
+        "PUT",
+      );
+      await client.invalidateQueries({ queryKey: ["my-task-views", wid] });
+      setViewNotice(true);
+    } catch (error) {
+      if (created)
+        await client.invalidateQueries({ queryKey: ["my-task-views", wid] });
+      setViewError(message(t, error));
+    } finally {
+      setViewBusy(false);
+    }
+  }
+  async function renameView() {
+    if (!activeViewId) return;
+    setViewBusy(true);
+    setViewError("");
+    setViewNotice(false);
+    try {
+      await api(
+        viewsBase + "/" + activeViewId,
+        { name: viewName.trim() },
+        true,
+        "PATCH",
+      );
+      await client.invalidateQueries({ queryKey: ["my-task-views", wid] });
+      setViewNotice(true);
+    } catch (error) {
+      setViewError(message(t, error));
+    } finally {
+      setViewBusy(false);
+    }
+  }
+  async function removeView() {
+    if (!activeViewId) return;
+    setViewBusy(true);
+    setViewError("");
+    setViewNotice(false);
+    try {
+      await api(viewsBase + "/" + activeViewId, undefined, true, "DELETE");
+      setViewDeleting(false);
+      setActiveViewId("");
+      setViewName("");
+      await client.invalidateQueries({ queryKey: ["my-task-views", wid] });
+      setViewNotice(true);
+    } catch (error) {
+      setViewError(message(t, error));
+    } finally {
+      setViewBusy(false);
+    }
+  }
+  async function resetPreference() {
+    setViewBusy(true);
+    setViewError("");
+    setViewNotice(false);
+    try {
+      await api(viewsBase + "/preference", undefined, true, "DELETE");
+      applySettings(defaultPersonalTaskSettings);
+      setViewName("");
+      await client.invalidateQueries({ queryKey: ["my-task-views", wid] });
+      setViewNotice(true);
+    } catch (error) {
+      setViewError(message(t, error));
+    } finally {
+      setViewBusy(false);
+    }
+  }
+  const [selection, setSelection] = useState<{
+    key: string;
+    rows: { id: string; version: number }[];
+  }>({ key: "", rows: [] });
+  const [drawerTask, setDrawerTask] = useState<string | null>(null);
+  const drawerOpener = useRef<HTMLElement | null>(null);
+  function openTaskDrawer(id: string, opener: HTMLElement) {
+    drawerOpener.current = opener;
+    setDrawerTask(id);
+  }
+  function closeTaskDrawer() {
+    const opener = drawerOpener.current;
+    setDrawerTask(null);
+    requestAnimationFrame(() => {
+      if (opener?.isConnected) opener.focus();
+    });
+  }
+
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkError, setBulkError] = useState("");
+  const [replaceAssignees, setReplaceAssignees] = useState(false);
+  const selectionKey = base + "?" + params;
   const tasks = useQuery({
     queryKey: [
       project ? "tasks" : "my-tasks",
@@ -170,9 +571,348 @@ function TaskList({
       project?.id ?? "",
       params.toString(),
     ],
-    queryFn: () => api<PageResult<Task>>(base + "?" + params),
+    queryFn: () =>
+      api<
+        PageResult<TaskSummary> & { counts?: Record<PersonalTaskView, number> }
+      >(base + "?" + params),
   });
-  async function reorder(task: Task, anchor: Task, before: boolean) {
+  const boardParams = new URLSearchParams(params);
+  boardParams.delete("page");
+  boardParams.set("sort", "position");
+  boardParams.set("direction", "asc");
+  const boardKey = base + "?" + boardParams;
+  const statuses = (configuration.data?.statuses ?? []).filter(
+    (column) =>
+      (!workflowFilter || column.id === workflowFilter) &&
+      (!status || column.category === status),
+  );
+  const pages = columnPages.key === boardKey ? columnPages.pages : {};
+  const columnsQuery = useQueries({
+    queries: (kanban && !trash ? statuses : []).map((column) => {
+      const query = new URLSearchParams(boardParams);
+      query.set("workflowStatusId", column.id);
+      query.set("page", String(pages[column.id] ?? 1));
+      return {
+        queryKey: ["tasks", wid, project?.id, query.toString()],
+        queryFn: async () => {
+          const result = await api<PageResult<TaskSummary>>(base + "?" + query);
+          const lastPage = Math.max(
+            1,
+            Math.ceil(result.total / result.pageSize),
+          );
+          if (result.page <= lastPage) return result;
+          const fallback = new URLSearchParams(query);
+          fallback.set("page", String(lastPage));
+          return api<PageResult<TaskSummary>>(base + "?" + fallback);
+        },
+      };
+    }),
+  });
+  const boardItems = columnsQuery.flatMap((query) => query.data?.items ?? []);
+  const selectableRows = (tasks.data?.items ?? []).filter((row) => row.canEdit);
+  const selectedRows =
+    selection.key === selectionKey
+      ? selection.rows.filter((row) =>
+          selectableRows.some((current) => current.id === row.id),
+        )
+      : [];
+  const allPageSelected =
+    selectableRows.length > 0 &&
+    selectableRows.every((row) =>
+      selectedRows.some((selected) => selected.id === row.id),
+    );
+  async function saveBulk(form: HTMLFormElement) {
+    if (!selectedRows.length || busy) return;
+    const data = new FormData(form);
+    const nextPriority = data.get("priority");
+    if (!nextPriority && !replaceAssignees) return;
+    setBusy(true);
+    setBulkError("");
+    try {
+      await api(base + "/bulk", {
+        rows: selectedRows,
+        ...(nextPriority ? { priority: nextPriority } : {}),
+        ...(replaceAssignees
+          ? { assigneeIds: data.getAll("assigneeIds") }
+          : {}),
+      });
+      setSelection({ key: "", rows: [] });
+      setBulkOpen(false);
+      await client.invalidateQueries();
+    } catch (error) {
+      setBulkError(message(t, error));
+      await tasks.refetch();
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function saveTitle(form: HTMLFormElement) {
+    if (!titleEdit || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(
+        base + "/" + titleEdit.id,
+        {
+          title: titleEdit.title.trim(),
+          version: titleEdit.version,
+        },
+        true,
+        "PATCH",
+      );
+      form.closest("td")?.focus();
+      setTitleEdit(null);
+      await client.invalidateQueries();
+    } catch (e) {
+      setError(message(t, e));
+      await tasks.refetch();
+    } finally {
+      setBusy(false);
+    }
+  }
+  const [cellEdit, setCellEdit] = useState<{
+    id: string;
+    field: string;
+    version: number;
+  } | null>(null);
+  function sheetCell(
+    task: TaskSummary,
+    field: string,
+    label: string,
+    value: string,
+    display: React.ReactNode,
+    choices?: { id: string; label: string; category?: string }[],
+  ) {
+    const active = cellEdit?.id === task.id && cellEdit.field === field;
+    const canEdit =
+      !!project && !trash && task.canEdit && (!choices || choices.length > 1);
+    const focusCell = (form: HTMLFormElement) => form.closest("td")?.focus();
+    return (
+      <td
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (
+            canEdit &&
+            !busy &&
+            event.target === event.currentTarget &&
+            (event.key === "Enter" || event.key === "F2")
+          ) {
+            event.preventDefault();
+            setError("");
+            setCellEdit({ id: task.id, field, version: task.version });
+          }
+        }}
+      >
+        {active ? (
+          <form
+            className="task-inline-edit"
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !busy) {
+                event.stopPropagation();
+                focusCell(event.currentTarget);
+                setCellEdit(null);
+              }
+            }}
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (busy) return;
+              const form = event.currentTarget;
+              const next = String(new FormData(form).get("value") ?? "");
+              const target = choices?.find((option) => option.id === next);
+              const body =
+                field === "workflow"
+                  ? { status: target?.category, workflowStatusId: next }
+                  : {
+                      [field]:
+                        field === "dueAt"
+                          ? dateValue(next, true)
+                          : field === "estimatedMinutes"
+                            ? next === ""
+                              ? null
+                              : Number(next)
+                            : next,
+                    };
+              setBusy(true);
+              setError("");
+              try {
+                await api(
+                  base +
+                    "/" +
+                    task.id +
+                    (field === "workflow" ? "/transition" : ""),
+                  { ...body, version: cellEdit.version },
+                  true,
+                  field === "workflow" ? "POST" : "PATCH",
+                );
+                focusCell(form);
+                setCellEdit(null);
+                await client.invalidateQueries();
+              } catch (error) {
+                setError(message(t, error));
+                await tasks.refetch();
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {choices ? (
+              <select
+                autoFocus
+                name="value"
+                defaultValue={value}
+                aria-label={label}
+                disabled={busy}
+              >
+                {choices.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                autoFocus
+                name="value"
+                type={field === "dueAt" ? "date" : "number"}
+                defaultValue={value}
+                aria-label={label}
+                min={field === "estimatedMinutes" ? 0 : undefined}
+                max={field === "estimatedMinutes" ? 10000000 : undefined}
+                disabled={busy}
+              />
+            )}
+            <Button variant="ghost" disabled={busy}>
+              {t.save}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy}
+              onClick={(event) => {
+                event.currentTarget.closest("td")?.focus();
+                setCellEdit(null);
+              }}
+            >
+              {t.cancel}
+            </Button>
+          </form>
+        ) : canEdit ? (
+          <button
+            type="button"
+            className="task-sort"
+            disabled={busy}
+            aria-label={`${t.edit}: ${label} · ${task.title}`}
+            onClick={() => {
+              setError("");
+              setCellEdit({ id: task.id, field, version: task.version });
+            }}
+          >
+            {display}
+          </button>
+        ) : (
+          display
+        )}
+      </td>
+    );
+  }
+  function sortColumn(key: string, label: string) {
+    return (
+      <th
+        style={columnStyle(key)}
+        scope="col"
+        aria-sort={
+          sort === key
+            ? direction === "asc"
+              ? "ascending"
+              : "descending"
+            : "none"
+        }
+      >
+        <button
+          type="button"
+          className="task-sort"
+          onClick={() => {
+            setDirection(sort === key && direction === "asc" ? "desc" : "asc");
+            setSort(key);
+            setPage(1);
+          }}
+        >
+          {label}
+          {sort === key && (
+            <span aria-hidden="true">{direction === "asc" ? " ↑" : " ↓"}</span>
+          )}
+        </button>
+      </th>
+    );
+  }
+  const [boardPreview, setBoardPreview] = useState<{
+    key: string;
+    items: TaskSummary[];
+  } | null>(null);
+  async function moveCard(
+    task: TaskSummary,
+    target: WorkflowStatus,
+    anchor?: TaskSummary,
+  ) {
+    if (busy || !task.canEdit || trash || !project) return;
+    if (!anchor && target.id === task.workflowStatusId) return;
+    const restoreFocus = !!document.activeElement?.closest(".kanban-card");
+    const items = boardItems.filter((item) => item.id !== task.id);
+    const index = anchor
+      ? items.findIndex((item) => item.id === anchor.id)
+      : items.length;
+    const after =
+      !!anchor &&
+      target.id === task.workflowStatusId &&
+      boardItems.findIndex((item) => item.id === task.id) <
+        boardItems.findIndex((item) => item.id === anchor.id);
+    items.splice(index < 0 ? items.length : index + Number(after), 0, {
+      ...task,
+      status: target.category,
+      workflowStatusId: target.id,
+      workflowStatus: target,
+    });
+    setBoardPreview({ key: boardKey, items });
+    setBusy(true);
+    setError("");
+    try {
+      if (target.id === task.workflowStatusId && anchor) {
+        await api(base + "/" + task.id + "/reorder", {
+          version: task.version,
+          ...(after ? { afterId: anchor.id } : { beforeId: anchor.id }),
+        });
+      } else {
+        await api(base + "/" + task.id + "/transition", {
+          version: task.version,
+          status: target.category,
+          workflowStatusId: target.id,
+          ...(anchor ? { beforeId: anchor.id } : {}),
+        });
+      }
+      await client.invalidateQueries();
+    } catch (error) {
+      setBoardPreview(null);
+      setError(message(t, error));
+      await client.invalidateQueries({ queryKey: ["tasks", wid, project.id] });
+    } finally {
+      setBoardPreview(null);
+      setBusy(false);
+      if (restoreFocus)
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body) {
+            (
+              document.getElementById(`kanban-task-${task.id}`) ??
+              document.querySelector<HTMLElement>(".kanban-board")
+            )?.focus();
+          }
+        });
+    }
+  }
+  async function reorder(
+    task: TaskSummary,
+    anchor: TaskSummary,
+    before: boolean,
+  ) {
     setBusy(true);
     setError("");
     try {
@@ -187,8 +927,411 @@ function TaskList({
       setBusy(false);
     }
   }
+  function groupValue(task: TaskSummary) {
+    if (groupBy === "project") return task.project.id;
+    if (groupBy === "priority") return task.priority;
+    if (groupBy === "status") return task.status;
+    return "";
+  }
+  function groupLabel(value: string) {
+    return groupBy === "project"
+      ? (displayedItems.find((task) => task.project.id === value)?.project
+          .name ?? value)
+      : text(t, value);
+  }
+  const displayedItems =
+    !project && groupBy !== "none"
+      ? [...(tasks.data?.items ?? [])].sort((a, b) =>
+          groupValue(a).localeCompare(groupValue(b)),
+        )
+      : (tasks.data?.items ?? []);
   return (
     <section className="core-section task-section">
+      {project && (
+        <div className="task-view-switch" role="group" aria-label={t.task}>
+          <Button
+            variant={kanban ? "ghost" : "outline"}
+            aria-pressed={!kanban && !calendar && !gantt}
+            onClick={() => {
+              setKanban(false);
+              setCalendar(false);
+              setGantt(false);
+            }}
+          >
+            {t.taskTable}
+          </Button>
+          <Button
+            variant={kanban ? "outline" : "ghost"}
+            aria-pressed={kanban}
+            onClick={() => {
+              setKanban(true);
+              setCalendar(false);
+              setGantt(false);
+              setTrash(false);
+              setSort("position");
+              setDirection("asc");
+              setPage(1);
+            }}
+          >
+            {t.kanban}
+          </Button>
+          <Button
+            variant={calendar ? "outline" : "ghost"}
+            aria-pressed={calendar}
+            onClick={() => {
+              setCalendar(true);
+              setGantt(false);
+              setKanban(false);
+              setTrash(false);
+            }}
+          >
+            {t.calendar}
+          </Button>
+          <Button
+            variant={gantt ? "outline" : "ghost"}
+            aria-pressed={gantt}
+            onClick={() => {
+              setGantt(true);
+              setCalendar(false);
+              setKanban(false);
+              setTrash(false);
+            }}
+          >
+            {t.gantt}
+          </Button>
+        </div>
+      )}
+
+      {!project && personalViews && (
+        <section className="personal-task-focus" aria-label={t.myTasks}>
+          <div
+            className="personal-task-presets"
+            role="group"
+            aria-label={t.myTasks}
+          >
+            {(
+              [
+                ["all", t.assignedTasks],
+                ["today", t.today],
+                ["upcoming", t.upcoming],
+                ["overdue", t.overdue],
+                ["unscheduled", t.unscheduled],
+                ["completed", t.completed],
+              ] as const
+            ).map(([value, label]) => (
+              <Button
+                key={value}
+                type="button"
+                variant={personalView === value ? "outline" : "ghost"}
+                aria-pressed={personalView === value}
+                onClick={() => {
+                  setPersonalView(value);
+                  setPage(1);
+                }}
+              >
+                {label}
+                {tasks.data?.counts && (
+                  <strong>{tasks.data.counts[value]}</strong>
+                )}
+              </Button>
+            ))}
+          </div>
+          <div className="core-toolbar personal-task-controls">
+            <Field name="personalGroup" label={t.groupBy}>
+              <select
+                name="personalGroup"
+                value={groupBy}
+                onChange={(event) =>
+                  setGroupBy(
+                    event.target.value as PersonalTaskSettings["groupBy"],
+                  )
+                }
+              >
+                <option value="none">{t.groupNone}</option>
+                <option value="project">{t.project}</option>
+                <option value="priority">{t.priority}</option>
+                <option value="status">{t.status}</option>
+              </select>
+            </Field>
+            <Field name="savedTaskView" label={t.savedViews}>
+              <select
+                name="savedTaskView"
+                value={activeViewId}
+                onChange={(event) => {
+                  const view = personalViews.views.find(
+                    (item) => item.id === event.target.value,
+                  );
+                  if (!view) {
+                    setActiveViewId("");
+                    setViewName("");
+                    return;
+                  }
+                  applySettings(view.settings, view.id);
+                  setViewName(view.name);
+                  void persistPreference(view.settings, view.id);
+                }}
+              >
+                <option value="">{t.chooseSavedView}</option>
+                {personalViews.views.map((view) => (
+                  <option key={view.id} value={view.id}>
+                    {view.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <details className="personal-task-save">
+            <summary>{t.savedViews}</summary>
+            <div className="core-toolbar">
+              <Field name="viewName" label={t.viewName}>
+                <input
+                  name="viewName"
+                  value={viewName}
+                  maxLength={80}
+                  onChange={(event) => setViewName(event.target.value)}
+                />
+              </Field>
+              <Button
+                type="button"
+                disabled={viewBusy || !viewName.trim()}
+                onClick={() => void saveView()}
+              >
+                {t.saveView}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={viewBusy || !activeViewId || !viewName.trim()}
+                onClick={() => void renameView()}
+              >
+                {t.renameView}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={viewBusy || !activeViewId}
+                onClick={() => setViewDeleting(true)}
+              >
+                {t.deleteView}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={viewBusy}
+                onClick={() => void persistPreference(settings())}
+              >
+                {t.savePreferences}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={viewBusy}
+                onClick={() => void resetPreference()}
+              >
+                {t.resetPreferences}
+              </Button>
+            </div>
+            {viewError && <p role="alert">{viewError}</p>}
+            {viewNotice && <p role="status">{t.changesSaved}</p>}
+          </details>
+        </section>
+      )}
+
+      {!kanban && !calendar && !gantt && (
+        <details className="task-column-settings">
+          <summary>{t.tableColumns}</summary>
+          <div className="task-column-settings-grid">
+            {columnOrder.map((key, index) => (
+              <div key={key}>
+                <label className="core-inline-check">
+                  <input
+                    type="checkbox"
+                    checked={visible(key)}
+                    disabled={key === "title"}
+                    onChange={(event) =>
+                      setHiddenColumns(
+                        event.target.checked
+                          ? hiddenColumns.filter((column) => column !== key)
+                          : [...hiddenColumns, key],
+                      )
+                    }
+                  />
+                  {columns.find(([id]) => id === key)?.[1]}
+                </label>
+                <label className="task-column-width">
+                  <span>{t.columnWidth}</span>
+                  <input
+                    type="range"
+                    aria-label={`${t.columnWidth}: ${columns.find(([id]) => id === key)?.[1]}`}
+                    min={key === "title" ? 200 : 110}
+                    max={480}
+                    step={10}
+                    value={columnWidths[key] ?? (key === "title" ? 260 : 150)}
+                    disabled={!visible(key)}
+                    onChange={(event) =>
+                      setColumnWidths({
+                        ...columnWidths,
+                        [key]: Number(event.target.value),
+                      })
+                    }
+                  />
+                </label>
+                {index > 0 && (
+                  <div className="task-order">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={index <= 1}
+                      aria-label={`${t.up}: ${columns.find(([id]) => id === key)?.[1]}`}
+                      onClick={() => moveColumn(index, -1)}
+                    >
+                      ←
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      disabled={index >= columnOrder.length - 1}
+                      aria-label={`${t.down}: ${columns.find(([id]) => id === key)?.[1]}`}
+                      onClick={() => moveColumn(index, 1)}
+                    >
+                      →
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+      <details className="advanced-task-filters">
+        <summary>{t.advancedFilters}</summary>
+        <div className="core-toolbar task-filters">
+          {project && (
+            <>
+              <Field name="workflowFilter" label={t.workflowStatus}>
+                <select
+                  name="workflowFilter"
+                  value={workflowFilter}
+                  onChange={(e) => {
+                    setWorkflowFilter(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="">{t.allWorkflowStatuses}</option>
+                  {configuration.data?.statuses.map((status) => (
+                    <option key={status.id} value={status.id}>
+                      {workflowName(status, t)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field name="labelFilter" label={t.labels}>
+                <select
+                  name="labelFilter"
+                  value={labelFilter}
+                  onChange={(e) => {
+                    setLabelFilter(e.target.value);
+                    setPage(1);
+                  }}
+                >
+                  <option value="">{t.allLabels}</option>
+                  {configuration.data?.labels.map((label) => (
+                    <option key={label.id} value={label.id}>
+                      {label.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </>
+          )}
+          <Field name="sort" label={t.sortBy}>
+            <select
+              name="sort"
+              value={sort}
+              onChange={(e) => {
+                setSort(e.target.value);
+                setPage(1);
+              }}
+            >
+              {[
+                ["position", t.order],
+                ["title", t.title],
+                ["dueAt", t.dueAt],
+                ["priority", t.priority],
+                ["estimatedMinutes", t.estimatedMinutes],
+                ["createdAt", t.createdAt],
+                ["updatedAt", t.updatedAt],
+                ["workflow", t.workflowStatus],
+              ].map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field name="direction" label={t.sortDirection}>
+            <select
+              name="direction"
+              value={direction}
+              onChange={(e) => {
+                setDirection(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="asc">{t.ascending}</option>
+              <option value="desc">{t.descending}</option>
+            </select>
+          </Field>
+          <Field name="effortMin" label={t.effortMin}>
+            <input
+              name="effortMin"
+              type="number"
+              min={0}
+              max={10000000}
+              step={1}
+              value={effortMin}
+              onChange={(e) => {
+                setEffortMin(e.target.value);
+                setPage(1);
+              }}
+            />
+          </Field>
+          <Field name="effortMax" label={t.effortMax}>
+            <input
+              name="effortMax"
+              type="number"
+              min={0}
+              max={10000000}
+              step={1}
+              value={effortMax}
+              onChange={(e) => {
+                setEffortMax(e.target.value);
+                setPage(1);
+              }}
+            />
+          </Field>
+          <label className="core-inline-check">
+            <input
+              type="checkbox"
+              checked={rootOnly}
+              onChange={(e) => {
+                setRootOnly(e.target.checked);
+                setPage(1);
+              }}
+            />
+            {t.rootTasksOnly}
+          </label>
+        </div>
+        {configuration.error && (
+          <p role="alert">
+            {message(t, configuration.error)}{" "}
+            <Button onClick={() => void configuration.refetch()}>
+              {t.retry}
+            </Button>
+          </p>
+        )}
+      </details>
+
       {project && (
         <div className="section-heading">
           <h2>{t.taskCount}</h2>
@@ -196,6 +1339,8 @@ function TaskList({
             <Button
               onClick={() => {
                 setError("");
+                setQuickColumn(null);
+                setCalendarCreate(null);
                 setCreating(true);
               }}
             >
@@ -322,34 +1467,268 @@ function TaskList({
           </Button>
         </p>
       )}
-      {tasks.isPending ? (
+      {project &&
+        !kanban &&
+        !calendar &&
+        !gantt &&
+        !trash &&
+        selectedRows.length > 0 && (
+          <div className="core-toolbar">
+            <Button
+              disabled={busy}
+              onClick={() => {
+                setBulkError("");
+                setReplaceAssignees(false);
+                setBulkOpen(true);
+              }}
+            >
+              {t.bulkEdit} ({selectedRows.length})
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onClick={() => setSelection({ key: "", rows: [] })}
+            >
+              {t.clearSelection}
+            </Button>
+          </div>
+        )}
+      {drawerTask && project && (
+        <CoreDialog title={t.task} t={t} drawer onClose={closeTaskDrawer}>
+          <TaskContent
+            key={drawerTask}
+            wid={wid}
+            role={role}
+            userId={userId}
+            t={t}
+            projectId={project.id}
+            taskId={drawerTask}
+          />
+        </CoreDialog>
+      )}
+      {bulkOpen && project && (
+        <CoreDialog
+          title={t.bulkEdit}
+          t={t}
+          onClose={() => {
+            if (!busy) setBulkOpen(false);
+          }}
+        >
+          <form
+            className="core-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveBulk(event.currentTarget);
+            }}
+          >
+            {bulkError && (
+              <p className="core-alert" role="alert">
+                {bulkError}
+              </p>
+            )}
+            <fieldset disabled={busy}>
+              <Field name="priority" label={t.priority}>
+                <select name="priority">
+                  <option value="">{t.keepCurrent}</option>
+                  {priorities.map((value) => (
+                    <option key={value} value={value}>
+                      {text(t, value)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {project.canManage && (
+                <label className="core-inline-check">
+                  <input
+                    type="checkbox"
+                    checked={replaceAssignees}
+                    onChange={(event) =>
+                      setReplaceAssignees(event.target.checked)
+                    }
+                  />
+                  {t.replaceAssignees}
+                </label>
+              )}
+              {replaceAssignees && (
+                <AssigneeFields t={t} members={project.members} />
+              )}
+            </fieldset>
+            <Button disabled={busy || !selectedRows.length}>{t.save}</Button>
+          </form>
+        </CoreDialog>
+      )}
+      {gantt && project && !trash ? (
+        <TaskGantt
+          project={project}
+          base={base}
+          filters={params.toString()}
+          t={t}
+          locale={locale}
+          onOpen={openTaskDrawer}
+        />
+      ) : calendar && project && !trash ? (
+        <TaskCalendar
+          base={base}
+          filters={params.toString()}
+          t={t}
+          locale={locale}
+          onOpen={openTaskDrawer}
+          onCreate={
+            canCreate
+              ? (day) => {
+                  setQuickColumn(null);
+                  setCalendarCreate(day);
+                  setCreating(true);
+                }
+              : undefined
+          }
+        />
+      ) : tasks.isPending ? (
         <p role="status">{t.loading}</p>
       ) : tasks.error ? (
         <p role="alert">
           {message(t, tasks.error)}
           <Button onClick={() => void tasks.refetch()}>{t.retry}</Button>
         </p>
+      ) : project && kanban && !trash ? (
+        configuration.isPending ? (
+          <p role="status">{t.loading}</p>
+        ) : configuration.error ? (
+          <p role="alert">{message(t, configuration.error)}</p>
+        ) : (
+          <KanbanBoard
+            statuses={statuses}
+            tasks={
+              boardPreview?.key === boardKey ? boardPreview.items : boardItems
+            }
+            columns={Object.fromEntries(
+              statuses.map((column, index) => [
+                column.id,
+                {
+                  total: columnsQuery[index]?.data?.total ?? 0,
+                  page:
+                    columnsQuery[index]?.data?.page ?? pages[column.id] ?? 1,
+                  pending: columnsQuery[index]?.isPending ?? true,
+                  error: columnsQuery[index]?.error,
+                  retry: () => void columnsQuery[index]?.refetch(),
+                },
+              ]),
+            )}
+            locked={busy || !!project.archivedAt}
+            locale={locale}
+            t={t}
+            onOpen={openTaskDrawer}
+            onPage={(id, page) =>
+              setColumnPages({ key: boardKey, pages: { ...pages, [id]: page } })
+            }
+            onCreate={
+              canCreate
+                ? (id) => {
+                    setCalendarCreate(null);
+                    setQuickColumn(id);
+                    setCreating(true);
+                  }
+                : undefined
+            }
+            onMove={(task, target, anchor) =>
+              void moveCard(task, target, anchor)
+            }
+          />
+        )
       ) : !tasks.data.items.length ? (
         <div className="core-empty">
           <ListTodo size={30} />
           <h2>{t.empty}</h2>
         </div>
       ) : (
-        <div className="core-table-wrap">
-          <table className="core-table task-table">
+        <div
+          className="core-table-wrap task-sheet-scroll"
+          role="region"
+          aria-label={project ? project.name : t.myTasks}
+          tabIndex={0}
+        >
+          <table
+            className="core-table task-table task-sheet"
+            onKeyDown={(event) => {
+              if (
+                !(event.target instanceof HTMLElement) ||
+                event.target.matches("input, select, textarea") ||
+                event.target.closest("form") ||
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey
+              )
+                return;
+              const cell = event.target.closest("tbody td");
+              if (!(cell instanceof HTMLTableCellElement)) return;
+              const row = cell.parentElement;
+              const target =
+                event.key === "ArrowLeft"
+                  ? cell.previousElementSibling
+                  : event.key === "ArrowRight"
+                    ? cell.nextElementSibling
+                    : event.key === "ArrowUp"
+                      ? row?.previousElementSibling?.children[cell.cellIndex]
+                      : event.key === "ArrowDown"
+                        ? row?.nextElementSibling?.children[cell.cellIndex]
+                        : null;
+              if (target instanceof HTMLElement) {
+                event.preventDefault();
+                (
+                  target.querySelector<HTMLElement>(
+                    "a, button:not(:disabled), input:not(:disabled)",
+                  ) ?? target
+                ).focus();
+              }
+            }}
+          >
             <thead>
               <tr>
-                <th>{t.title}</th>
+                {project && !trash && role !== "VIEWER" && (
+                  <th scope="col">
+                    <input
+                      type="checkbox"
+                      aria-label={t.selectPage}
+                      checked={allPageSelected}
+                      disabled={busy || !selectableRows.length}
+                      onChange={(event) => {
+                        const existing = new Map(
+                          selectedRows.map((row) => [row.id, row]),
+                        );
+                        setSelection({
+                          key: selectionKey,
+                          rows: event.target.checked
+                            ? selectableRows.map(
+                                ({ id, version }) =>
+                                  existing.get(id) ?? { id, version },
+                              )
+                            : [],
+                        });
+                      }}
+                    />
+                  </th>
+                )}
+                {sortColumn("title", t.title)}
                 {!project && <th>{t.project}</th>}
-                <th>{t.status}</th>
-                <th>{t.priority}</th>
-                <th>{t.assignees}</th>
-                <th>{t.dueAt}</th>
+                {visibleDataColumns.map((key) => {
+                  const label = columns.find(([id]) => id === key)![1];
+                  return (
+                    <Fragment key={key}>
+                      {key === "assignees" ? (
+                        <th scope="col" style={columnStyle(key)}>
+                          {label}
+                        </th>
+                      ) : (
+                        sortColumn(key, label)
+                      )}
+                    </Fragment>
+                  );
+                })}
                 {project && !trash && <th>{t.order}</th>}
               </tr>
             </thead>
             <tbody>
-              {tasks.data.items.map((task, index) => {
+              {displayedItems.map((task, index) => {
                 const editable =
                   !project?.archivedAt &&
                   !task.deletedAt &&
@@ -357,79 +1736,322 @@ function TaskList({
                   (project?.canManage ||
                     task.createdById === userId ||
                     task.assignees.some((a) => a.userId === userId));
-                const previous = tasks.data.items[index - 1],
-                  next = tasks.data.items[index + 1];
+                const previous = displayedItems[index - 1],
+                  next = displayedItems[index + 1];
                 return (
-                  <tr key={task.id}>
-                    <td>
-                      <Link
-                        className="task-title"
-                        href={`/workspaces/${wid}/projects/${task.projectId}/tasks/${task.id}`}
-                      >
-                        {task.title}
-                      </Link>
-                      {task.deletedAt && (
-                        <small className="core-caption"> · {t.deleted}</small>
+                  <Fragment key={task.id}>
+                    {!project &&
+                      groupBy !== "none" &&
+                      (index === 0 ||
+                        groupValue(previous!) !== groupValue(task)) && (
+                        <tr className="personal-task-group">
+                          <th
+                            scope="row"
+                            colSpan={2 + visibleDataColumns.length}
+                          >
+                            {groupLabel(groupValue(task))}
+                          </th>
+                        </tr>
                       )}
-                    </td>
-                    {!project && <td>{task.project.name}</td>}
-                    <td>
-                      <span className="core-badge">{text(t, task.status)}</span>
-                    </td>
-                    <td>{text(t, task.priority)}</td>
-                    <td>
-                      {task.assignees
-                        .map((a) => a.member.membership.user.name)
-                        .join(", ") || t.noAssignees}
-                    </td>
-                    <td>
-                      <span className={task.overdue ? "task-overdue" : ""}>
-                        {displayDate(task.dueAt, locale)}
-                        {task.overdue ? ` · ${t.overdue}` : ""}
-                      </span>
-                    </td>
-                    {project && !trash && (
-                      <td>
-                        <div className="task-order">
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            aria-label={`${t.up}: ${task.title}`}
-                            disabled={
-                              !editable ||
-                              busy ||
-                              !previous ||
-                              previous.status !== task.status
+                    <tr>
+                      {project && !trash && role !== "VIEWER" && (
+                        <td>
+                          <input
+                            type="checkbox"
+                            aria-label={`${t.selectRow}: ${task.title}`}
+                            disabled={!task.canEdit || busy}
+                            checked={selectedRows.some(
+                              (row) => row.id === task.id,
+                            )}
+                            onChange={(event) =>
+                              setSelection({
+                                key: selectionKey,
+                                rows: event.target.checked
+                                  ? [
+                                      ...selectedRows,
+                                      { id: task.id, version: task.version },
+                                    ]
+                                  : selectedRows.filter(
+                                      (row) => row.id !== task.id,
+                                    ),
+                              })
                             }
-                            onClick={() => void reorder(task, previous!, true)}
+                          />
+                        </td>
+                      )}
+                      <td
+                        tabIndex={0}
+                        onKeyDown={(event) => {
+                          if (
+                            event.key === "F2" &&
+                            project &&
+                            !trash &&
+                            task.canEdit &&
+                            !busy &&
+                            !event.currentTarget.querySelector("form")
+                          ) {
+                            event.preventDefault();
+                            setError("");
+                            setTitleEdit({
+                              id: task.id,
+                              title: task.title,
+                              version: task.version,
+                            });
+                          }
+                        }}
+                      >
+                        {titleEdit?.id === task.id && project && !trash ? (
+                          <form
+                            className="task-inline-edit"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              void saveTitle(event.currentTarget);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Escape" && !busy) {
+                                event.stopPropagation();
+                                event.currentTarget.closest("td")?.focus();
+                                setTitleEdit(null);
+                              }
+                            }}
                           >
-                            <ArrowUp size={15} />
-                          </Button>
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            aria-label={`${t.down}: ${task.title}`}
-                            disabled={
-                              !editable ||
-                              busy ||
-                              !next ||
-                              next.status !== task.status
-                            }
-                            onClick={() => void reorder(task, next!, false)}
-                          >
-                            <ArrowDown size={15} />
-                          </Button>
-                        </div>
+                            <input
+                              autoFocus
+                              aria-label={t.title}
+                              required
+                              maxLength={120}
+                              value={titleEdit.title}
+                              disabled={busy}
+                              onChange={(event) =>
+                                setTitleEdit({
+                                  ...titleEdit,
+                                  title: event.target.value,
+                                })
+                              }
+                            />
+                            <Button
+                              variant="ghost"
+                              disabled={busy || !titleEdit.title.trim()}
+                            >
+                              {t.save}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={(event) => {
+                                event.currentTarget.closest("td")?.focus();
+                                setTitleEdit(null);
+                              }}
+                            >
+                              {t.cancel}
+                            </Button>
+                          </form>
+                        ) : (
+                          <div className="task-sheet-title">
+                            <Link
+                              className="task-title"
+                              href={`/workspaces/${wid}/projects/${task.projectId}/tasks/${task.id}`}
+                            >
+                              {task.title}
+                            </Link>
+                            {project && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                aria-label={`${t.task}: ${task.title}`}
+                                onClick={(event) =>
+                                  openTaskDrawer(task.id, event.currentTarget)
+                                }
+                              >
+                                {t.task}
+                              </Button>
+                            )}
+                            {project && !trash && task.canEdit && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                disabled={busy}
+                                aria-label={`${t.edit}: ${task.title}`}
+                                onClick={() => {
+                                  setError("");
+                                  setTitleEdit({
+                                    id: task.id,
+                                    title: task.title,
+                                    version: task.version,
+                                  });
+                                }}
+                              >
+                                {t.edit}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                        {task.parent && (
+                          <small className="core-caption">
+                            ↳ {task.parent.title}
+                          </small>
+                        )}
+                        {task.labels.length > 0 && (
+                          <span className="task-row-labels">
+                            {task.labels.map(({ label }) => (
+                              <span key={label.id} className="task-label">
+                                <i style={{ backgroundColor: label.color }} />
+                                {label.name}
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                        {(task.checklistTotal > 0 || task.subtaskTotal > 0) && (
+                          <small className="core-caption">
+                            {task.checklistTotal > 0
+                              ? `${t.checklists}: ${task.checklistCompleted}/${task.checklistTotal}`
+                              : ""}
+                            {task.subtaskTotal > 0
+                              ? ` · ${t.subtasks}: ${task.subtaskCompleted}/${task.subtaskTotal}`
+                              : ""}
+                          </small>
+                        )}
+                        {project && !trash && task.subtaskTotal > 0 && (
+                          <SheetSubtasks
+                            base={base}
+                            task={task}
+                            t={t}
+                            onOpen={openTaskDrawer}
+                          />
+                        )}
+                        {task.deletedAt && (
+                          <small className="core-caption"> · {t.deleted}</small>
+                        )}
                       </td>
-                    )}
-                  </tr>
+                      {!project && <td>{task.project.name}</td>}
+                      {visibleDataColumns.map((key) => (
+                        <Fragment key={key}>
+                          {
+                            {
+                              workflow: sheetCell(
+                                task,
+                                "workflow",
+                                t.status,
+                                task.workflowStatusId,
+                                <span className="core-badge">
+                                  {workflowName(task.workflowStatus, t)}
+                                </span>,
+                                (
+                                  configuration.data?.statuses ?? [
+                                    task.workflowStatus,
+                                  ]
+                                )
+                                  .filter(
+                                    (status) =>
+                                      status.id === task.workflowStatusId ||
+                                      ((status.category === task.status ||
+                                        (
+                                          taskTransitions[task.status] ?? []
+                                        ).includes(status.category)) &&
+                                        (task.canManage ||
+                                          (status.category !== "DONE" &&
+                                            task.status !== "DONE"))),
+                                  )
+                                  .map((status) => ({
+                                    id: status.id,
+                                    label: workflowName(status, t),
+                                    category: status.category,
+                                  })),
+                              ),
+                              priority: sheetCell(
+                                task,
+                                "priority",
+                                t.priority,
+                                task.priority,
+                                text(t, task.priority),
+                                priorities.map((priority) => ({
+                                  id: priority,
+                                  label: text(t, priority),
+                                })),
+                              ),
+                              assignees: (
+                                <td tabIndex={0}>
+                                  {task.assignees
+                                    .map((a) => a.member.membership.user.name)
+                                    .join(", ") || t.noAssignees}
+                                </td>
+                              ),
+                              dueAt: sheetCell(
+                                task,
+                                "dueAt",
+                                t.dueAt,
+                                dateInput(task.dueAt),
+                                <span
+                                  className={task.overdue ? "task-overdue" : ""}
+                                >
+                                  {displayDate(task.dueAt, locale)}
+                                  {task.overdue ? ` · ${t.overdue}` : ""}
+                                </span>,
+                              ),
+                              estimatedMinutes: sheetCell(
+                                task,
+                                "estimatedMinutes",
+                                t.estimatedMinutes,
+                                String(task.estimatedMinutes ?? ""),
+                                task.estimatedMinutes ?? "—",
+                              ),
+                            }[key]
+                          }
+                        </Fragment>
+                      ))}
+                      {project && !trash && (
+                        <td>
+                          <div className="task-order">
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`${t.up}: ${task.title}`}
+                              disabled={
+                                !editable ||
+                                sort !== "position" ||
+                                direction !== "asc" ||
+                                busy ||
+                                !previous ||
+                                previous.status !== task.status ||
+                                previous.workflowStatusId !==
+                                  task.workflowStatusId
+                              }
+                              onClick={() =>
+                                void reorder(task, previous!, true)
+                              }
+                            >
+                              <ArrowUp size={15} />
+                            </Button>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`${t.down}: ${task.title}`}
+                              disabled={
+                                !editable ||
+                                sort !== "position" ||
+                                direction !== "asc" ||
+                                busy ||
+                                !next ||
+                                next.status !== task.status ||
+                                next.workflowStatusId !== task.workflowStatusId
+                              }
+                              onClick={() => void reorder(task, next!, false)}
+                            >
+                              <ArrowDown size={15} />
+                            </Button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  </Fragment>
                 );
               })}
             </tbody>
           </table>
         </div>
       )}
-      {tasks.data && (
+      {tasks.data && ((!kanban && !calendar && !gantt) || trash) && (
         <div className="core-pager">
           <Button
             variant="outline"
@@ -450,6 +2072,32 @@ function TaskList({
           </Button>
         </div>
       )}
+      {viewDeleting && (
+        <CoreDialog
+          title={t.deleteView}
+          t={t}
+          onClose={() => setViewDeleting(false)}
+        >
+          <p>{t.confirmSavedViewDelete}</p>
+          {viewError && <p role="alert">{viewError}</p>}
+          <div className="core-toolbar">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setViewDeleting(false)}
+            >
+              {t.cancel}
+            </Button>
+            <Button
+              type="button"
+              disabled={viewBusy}
+              onClick={() => void removeView()}
+            >
+              {t.deleteView}
+            </Button>
+          </div>
+        </CoreDialog>
+      )}
       {creating && project && (
         <CoreDialog title={t.newTask} t={t} onClose={() => setCreating(false)}>
           <form
@@ -463,13 +2111,25 @@ function TaskList({
               try {
                 const task = await api<Task>(base, {
                   ...body,
+                  ...(calendarCreate
+                    ? {
+                        startAt: f.get("startAt")
+                          ? calendarDate(String(f.get("startAt")))
+                          : null,
+                        dueAt: f.get("dueAt")
+                          ? calendarDate(String(f.get("dueAt")), true)
+                          : null,
+                      }
+                    : {}),
+                  ...(quickColumn ? { workflowStatusId: quickColumn } : {}),
                   assigneeIds: f.getAll("assigneeIds"),
                 });
                 await client.invalidateQueries();
                 setCreating(false);
-                router.push(
-                  `/workspaces/${wid}/projects/${project.id}/tasks/${task.id}`,
-                );
+                if (!quickColumn && !calendarCreate)
+                  router.push(
+                    `/workspaces/${wid}/projects/${project.id}/tasks/${task.id}`,
+                  );
               } catch (e) {
                 setError(message(t, e));
               } finally {
@@ -477,7 +2137,7 @@ function TaskList({
               }
             }}
           >
-            <TaskFields t={t} />
+            <TaskFields t={t} initialDate={calendarCreate ?? undefined} />
             {project.canManage && (
               <AssigneeFields t={t} members={project.members} />
             )}
@@ -516,10 +2176,15 @@ function TaskContent({
   wid,
   projectId,
   taskId,
+  calendarDates = false,
   role,
   userId,
   t,
-}: ManagementContext & { projectId: string; taskId: string }) {
+}: ManagementContext & {
+  projectId: string;
+  taskId: string;
+  calendarDates?: boolean;
+}) {
   const client = useQueryClient();
   const router = useRouter();
   const { locale } = usePreferences();
@@ -538,10 +2203,6 @@ function TaskContent({
   const [editing, setEditing] = useState<Task | null>(null);
   const [assigning, setAssigning] = useState<Task | null>(null);
   const [moving, setMoving] = useState<Task | null>(null);
-  const [statusDraft, setStatusDraft] = useState<{
-    status: string;
-    version: number;
-  } | null>(null);
   const [confirm, setConfirm] = useState<{
     text: string;
     run: () => Promise<boolean>;
@@ -572,7 +2233,6 @@ function TaskContent({
       setEditing(null);
       setAssigning(null);
       setMoving(null);
-      setStatusDraft(null);
       setConfirm(null);
       return true;
     } catch (e) {
@@ -600,9 +2260,6 @@ function TaskContent({
     );
   const item = task.data,
     p = project.data;
-  const nextStatuses = (taskTransitions[item.status] ?? []).filter(
-    (s) => item.canManage || (s !== "DONE" && item.status !== "DONE"),
-  );
   return (
     <>
       <Link
@@ -617,7 +2274,6 @@ function TaskContent({
           <Button
             variant="ghost"
             onClick={() => {
-              setStatusDraft(null);
               void task.refetch();
               void project.refetch();
             }}
@@ -725,43 +2381,18 @@ function TaskContent({
           </Button>
         )}
       </div>
-      {item.canEdit && !!nextStatuses.length && (
-        <section className="core-section">
-          <h3>{t.changeStatus}</h3>
-          <form
-            className="core-toolbar"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (statusDraft) void run(base + "/transition", statusDraft);
-            }}
-          >
-            <select
-              aria-label={t.status}
-              value={statusDraft?.status ?? item.status}
-              onChange={(e) =>
-                setStatusDraft({
-                  status: e.target.value,
-                  version: item.version,
-                })
-              }
-            >
-              <option value={item.status}>{text(t, item.status)}</option>
-              {nextStatuses.map((s) => (
-                <option key={s} value={s}>
-                  {text(t, s)}
-                </option>
-              ))}
-            </select>
-            <Button
-              disabled={
-                busy || !statusDraft || statusDraft.status === item.status
-              }
-            >
-              {t.save}
-            </Button>
-          </form>
-        </section>
-      )}
+      <AdvancedTaskDetails
+        wid={wid}
+        projectId={projectId}
+        task={item}
+        t={t}
+        canCreate={
+          !item.deletedAt &&
+          !p.archivedAt &&
+          (p.canManage ||
+            (role !== "VIEWER" && p.members.some((m) => m.userId === userId)))
+        }
+      />
       {editing && (
         <CoreDialog title={t.edit} t={t} onClose={() => setEditing(null)}>
           <form
@@ -770,12 +2401,15 @@ function TaskContent({
               e.preventDefault();
               void run(
                 base,
-                { ...taskBody(e.currentTarget), version: editing.version },
+                {
+                  ...taskBody(e.currentTarget, calendarDates),
+                  version: editing.version,
+                },
                 "PATCH",
               );
             }}
           >
-            <TaskFields task={editing} t={t} />
+            <TaskFields task={editing} t={t} calendarDates={calendarDates} />
             {error && <p role="alert">{error}</p>}
             <Button disabled={busy}>{busy ? t.loading : t.save}</Button>
           </form>

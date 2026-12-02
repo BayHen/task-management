@@ -1,0 +1,315 @@
+"use client";
+import { DragDropProvider, useDraggable, useDroppable } from "@dnd-kit/react";
+import { GripVertical } from "lucide-react";
+import { ReactNode } from "react";
+import { CoreText, message } from "@/lib/core-dictionary";
+import {
+  TaskSummary,
+  WorkflowStatus,
+  displayDate,
+  taskTransitions,
+  workflowName,
+} from "@/lib/core-types";
+
+function Card({
+  task,
+  locked,
+  t,
+  locale,
+  onOpen,
+  actions,
+}: {
+  task: TaskSummary;
+  locked: boolean;
+  t: CoreText;
+  locale: "vi" | "en";
+  onOpen: (id: string, opener: HTMLElement) => void;
+  actions: ReactNode;
+}) {
+  const {
+    ref: dragRef,
+    handleRef,
+    isDragging,
+  } = useDraggable({ id: task.id, disabled: locked || !task.canEdit });
+  const { ref: dropRef, isDropTarget } = useDroppable({
+    id: "card:" + task.id,
+    disabled: locked,
+  });
+  return (
+    <li ref={dropRef} data-over={isDropTarget}>
+      <article ref={dragRef} className="kanban-card" data-dragging={isDragging}>
+        <div className="kanban-card-title">
+          <button
+            type="button"
+            id={`kanban-task-${task.id}`}
+            onClick={(event) => onOpen(task.id, event.currentTarget)}
+          >
+            {task.title}
+          </button>
+          {task.canEdit && (
+            <button
+              type="button"
+              className="kanban-handle"
+              ref={handleRef}
+              disabled={locked}
+              aria-label={`${t.dragTask}: ${task.title}`}
+            >
+              <GripVertical size={17} />
+            </button>
+          )}
+        </div>
+        <div className="kanban-card-meta">
+          <span>{t[task.priority as keyof CoreText] ?? task.priority}</span>
+          {task.dueAt && (
+            <span className={task.overdue ? "task-overdue" : ""}>
+              {displayDate(task.dueAt, locale)}
+            </span>
+          )}
+          {task.blockedBy.length > 0 && (
+            <span className="task-overdue">{t.blockedByTasks}</span>
+          )}
+          {task.progress > 0 && <span>{task.progress}%</span>}
+        </div>
+        {task.labels.length > 0 && (
+          <div className="task-row-labels">
+            {task.labels.map(({ label }) => (
+              <span key={label.id} className="task-label">
+                <i style={{ backgroundColor: label.color }} />
+                {label.name}
+              </span>
+            ))}
+          </div>
+        )}
+        {task.assignees.length > 0 && (
+          <small className="core-caption">
+            {task.assignees
+              .map((a) => a.member.membership.user.name)
+              .join(", ")}
+          </small>
+        )}
+        {actions}
+      </article>
+    </li>
+  );
+}
+function Column({
+  status,
+  title,
+  children,
+  footer,
+}: {
+  status: WorkflowStatus;
+  title: string;
+  children: ReactNode;
+  footer: ReactNode;
+}) {
+  const { ref: dropRef, isDropTarget } = useDroppable({
+    id: "column:" + status.id,
+  });
+  return (
+    <section
+      className="kanban-column"
+      ref={dropRef}
+      aria-label={title}
+      data-over={isDropTarget}
+    >
+      <h3>
+        <i style={{ backgroundColor: status.color }} />
+        {title}
+      </h3>
+      <ul>{children}</ul>
+      {footer}
+    </section>
+  );
+}
+export function KanbanBoard({
+  statuses,
+  tasks,
+  locked,
+  locale,
+  t,
+  onOpen,
+  onMove,
+  columns,
+  onPage,
+  onCreate,
+}: {
+  statuses: WorkflowStatus[];
+  columns: Record<
+    string,
+    {
+      total: number;
+      page: number;
+      pending: boolean;
+      error?: unknown;
+      retry: () => void;
+    }
+  >;
+  onPage: (id: string, page: number) => void;
+  onCreate?: (id: string) => void;
+  tasks: TaskSummary[];
+  locked: boolean;
+  locale: "vi" | "en";
+  t: CoreText;
+  onOpen: (id: string, opener: HTMLElement) => void;
+  onMove: (
+    task: TaskSummary,
+    status: WorkflowStatus,
+    anchor?: TaskSummary,
+  ) => void;
+}) {
+  return (
+    <DragDropProvider
+      onDragEnd={(event) => {
+        if (locked || event.canceled) return;
+        const { source, target } = event.operation;
+        const task = tasks.find(
+          (item) => item.id === source?.id && item.canEdit,
+        );
+        if (!task || !target || typeof target.id !== "string") return;
+        const anchor = tasks.find((item) => "card:" + item.id === target.id);
+        if (anchor?.id === task.id) return;
+        const status = statuses.find(
+          (item) =>
+            "column:" + item.id === target.id ||
+            anchor?.workflowStatusId === item.id,
+        );
+        if (status) onMove(task, status, anchor);
+      }}
+    >
+      <div
+        className="kanban-board"
+        tabIndex={0}
+        role="region"
+        aria-label={t.kanban}
+      >
+        {statuses.map((status) => {
+          const items = tasks.filter(
+            (task) => task.workflowStatusId === status.id,
+          );
+          const column = columns[status.id]!;
+          const title = workflowName(status, t);
+          return (
+            <Column
+              key={status.id}
+              status={status}
+              title={
+                column.pending || column.error
+                  ? title
+                  : `${title} · ${column.total}`
+              }
+              footer={
+                <div className="kanban-column-actions">
+                  {column.pending ? (
+                    <p role="status">{t.loading}</p>
+                  ) : column.error ? (
+                    <p role="alert">
+                      {message(t, column.error)}{" "}
+                      <button type="button" onClick={column.retry}>
+                        {t.retry}
+                      </button>
+                    </p>
+                  ) : (
+                    items.length === 0 && <p>{t.empty}</p>
+                  )}
+                  {onCreate && status.category === "TODO" && (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() => onCreate(status.id)}
+                      aria-label={`${t.newTask}: ${title}`}
+                    >
+                      + {t.newTask}
+                    </button>
+                  )}
+                  {(column.page > 1 || column.total > column.page * 20) && (
+                    <div className="task-order">
+                      <button
+                        type="button"
+                        disabled={column.pending || column.page <= 1}
+                        onClick={() => onPage(status.id, column.page - 1)}
+                      >
+                        {t.previous}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          column.pending || column.total <= column.page * 20
+                        }
+                        onClick={() => onPage(status.id, column.page + 1)}
+                      >
+                        {t.next}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              }
+            >
+              {items.map((task, index) => (
+                <Card
+                  key={task.id}
+                  task={task}
+                  locked={locked}
+                  locale={locale}
+                  t={t}
+                  onOpen={onOpen}
+                  actions={
+                    task.canEdit && (
+                      <div className="kanban-card-actions">
+                        <select
+                          aria-label={`${t.dragTask}: ${task.title}`}
+                          disabled={locked}
+                          value={task.workflowStatusId}
+                          onChange={(event) => {
+                            const target = statuses.find(
+                              (item) => item.id === event.target.value,
+                            );
+                            if (target) onMove(task, target);
+                          }}
+                        >
+                          {statuses
+                            .filter(
+                              (item) =>
+                                item.id === status.id ||
+                                ((item.category === task.status ||
+                                  (taskTransitions[task.status] ?? []).includes(
+                                    item.category,
+                                  )) &&
+                                  (task.canManage ||
+                                    (item.category !== "DONE" &&
+                                      task.status !== "DONE"))),
+                            )
+                            .map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {workflowName(item, t)}
+                              </option>
+                            ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={locked || !items[index - 1]}
+                          aria-label={`${t.up}: ${task.title}`}
+                          onClick={() => onMove(task, status, items[index - 1])}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={locked || !items[index + 1]}
+                          aria-label={`${t.down}: ${task.title}`}
+                          onClick={() => onMove(task, status, items[index + 1])}
+                        >
+                          ↓
+                        </button>
+                      </div>
+                    )
+                  }
+                />
+              ))}
+            </Column>
+          );
+        })}
+      </div>
+    </DragDropProvider>
+  );
+}

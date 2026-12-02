@@ -7,11 +7,13 @@ export function CoreDialog({
   t,
   onClose,
   children,
+  drawer = false,
 }: {
   title: string;
   t: CoreText;
   onClose: () => void;
   children: ReactNode;
+  drawer?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -20,7 +22,7 @@ export function CoreDialog({
   return (
     <dialog
       ref={dialog}
-      className="core-dialog"
+      className={drawer ? "core-dialog task-detail-drawer" : "core-dialog"}
       aria-label={title}
       onCancel={onClose}
     >

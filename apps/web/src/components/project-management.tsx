@@ -1,4 +1,5 @@
 "use client";
+import { ProjectTaskSettings } from "./advanced-task";
 import { FormEvent, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -524,6 +525,7 @@ function ProjectContent({
           </Button>
         )}
       </div>
+      <ProjectTaskSettings wid={wid} projectId={projectId} t={t} />
       <ProjectTasks wid={wid} role={role} userId={userId} t={t} project={p} />
       <section className="core-section">
         <div className="section-heading">
