@@ -1,0 +1,310 @@
+const base = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api";
+const controlKey = "taskflow.auth-control";
+const intentKey = "taskflow.logout-intent";
+let memoryIntent: string | null = null;
+function readIntent() {
+  try {
+    return typeof window === "undefined"
+      ? memoryIntent
+      : localStorage.getItem(intentKey);
+  } catch {
+    throw new ApiError(503);
+  }
+}
+function storeIntent(value: string) {
+  try {
+    if (typeof window === "undefined") memoryIntent = value;
+    else localStorage.setItem(intentKey, value);
+  } catch {
+    throw new ApiError(503);
+  }
+}
+function confirmIntent(value: string) {
+  if (readIntent() !== value) return;
+  try {
+    if (typeof window === "undefined") memoryIntent = null;
+    else localStorage.removeItem(intentKey);
+  } catch {
+    throw new ApiError(503);
+  }
+}
+type Control = { revision: number; logoutPending: boolean };
+type ResetReason =
+  | "account"
+  | "expired"
+  | "logout-pending"
+  | "logout"
+  | "remote";
+let accessToken: string | null = null;
+let authEpoch = 0;
+let pendingRefresh: Promise<boolean> | null = null;
+let initialized = false;
+let observedRevision = 0;
+let logoutPending = false;
+let memoryControl: Control = { revision: 0, logoutPending: false };
+const listeners = new Set<(reason: ResetReason) => void>();
+export class ApiError extends Error {
+  constructor(public status: number) {
+    super("Request failed");
+  }
+}
+export class StaleAuthOperation extends Error {
+  constructor() {
+    super("Authentication operation superseded");
+  }
+}
+export class LogoutPendingError extends ApiError {
+  constructor() {
+    super(409);
+  }
+}
+function readControl(): Control {
+  if (typeof window === "undefined")
+    return {
+      ...memoryControl,
+      logoutPending: memoryControl.logoutPending || !!readIntent(),
+    };
+  try {
+    const value = localStorage.getItem(controlKey);
+    if (!value) return { revision: 0, logoutPending: !!readIntent() };
+    const data: unknown = JSON.parse(value);
+    if (
+      typeof data !== "object" ||
+      data === null ||
+      !("revision" in data) ||
+      !("logoutPending" in data) ||
+      !Number.isSafeInteger(data.revision) ||
+      typeof data.logoutPending !== "boolean"
+    )
+      throw new Error("Invalid coordination metadata");
+    return {
+      ...(data as Control),
+      logoutPending: (data as Control).logoutPending || !!readIntent(),
+    };
+  } catch {
+    throw new ApiError(503);
+  }
+}
+function resetAuth(reason: ResetReason) {
+  accessToken = null;
+  authEpoch++;
+  listeners.forEach((listener) => listener(reason));
+}
+function syncControl() {
+  const control = readControl();
+  if (
+    control.revision > observedRevision ||
+    (control.logoutPending && !logoutPending)
+  ) {
+    observedRevision = control.revision;
+    logoutPending = control.logoutPending;
+    resetAuth(logoutPending ? "logout-pending" : "remote");
+  }
+  return control;
+}
+function ensureCoordination() {
+  if (initialized) return;
+  const control = readControl();
+  observedRevision = control.revision;
+  logoutPending = control.logoutPending;
+  if (typeof window !== "undefined")
+    window.addEventListener("storage", (event) => {
+      if (event.key === controlKey || event.key === intentKey) {
+        try {
+          syncControl();
+        } catch {
+          logoutPending = true;
+          resetAuth("logout-pending");
+        }
+      }
+    });
+  initialized = true;
+}
+// Only called under the same Web Lock as the corresponding cookie mutation.
+// Persistent metadata contains a revision and pending flag, never identity or credentials.
+function commitControl(pending: boolean) {
+  const control = readControl();
+  const next = {
+    revision: control.revision + 1,
+    logoutPending: pending || !!readIntent(),
+  };
+  try {
+    if (typeof window === "undefined") memoryControl = next;
+    else localStorage.setItem(controlKey, JSON.stringify(next));
+  } catch {
+    throw new ApiError(503);
+  }
+  observedRevision = next.revision;
+  logoutPending = next.logoutPending;
+}
+export function onAuthReset(listener: (reason: ResetReason) => void) {
+  try {
+    ensureCoordination();
+  } catch {
+    /* Operations surface availability errors; subscription itself must remain safe. */
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+async function authLock<T>(operation: () => Promise<T>): Promise<T> {
+  ensureCoordination();
+  if (typeof navigator !== "undefined" && navigator.locks)
+    return navigator.locks.request("taskflow-auth-cookie", operation);
+  throw new ApiError(503);
+}
+const publicAuth = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/refresh",
+  "/auth/logout",
+]);
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  retry = true,
+  method?: "GET" | "POST" | "PATCH" | "DELETE",
+): Promise<T> {
+  ensureCoordination();
+  if (logoutPending && !publicAuth.has(path)) throw new LogoutPendingError();
+  const epoch = authEpoch;
+  const protectedRequest = !publicAuth.has(path);
+  if (protectedRequest) {
+    syncControl();
+    if (logoutPending) throw new LogoutPendingError();
+    if (epoch !== authEpoch) throw new StaleAuthOperation();
+  }
+  const sentToken = accessToken;
+  const send = () =>
+    fetch(base + path, {
+      method: method ?? (body === undefined ? "GET" : "POST"),
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(sentToken ? { Authorization: "Bearer " + sentToken } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const mutation = (method ?? (body === undefined ? "GET" : "POST")) !== "GET";
+  const response =
+    protectedRequest && mutation
+      ? await authLock(async () => {
+          syncControl();
+          if (logoutPending) throw new LogoutPendingError();
+          if (epoch !== authEpoch) throw new StaleAuthOperation();
+          return send();
+        })
+      : await send();
+  if (protectedRequest) syncControl();
+  if (epoch !== authEpoch) throw new StaleAuthOperation();
+  if (response.status === 401 && retry && !publicAuth.has(path)) {
+    const restored =
+      (accessToken && accessToken !== sentToken) ||
+      (await restore(true, sentToken));
+    if (epoch !== authEpoch) throw new StaleAuthOperation();
+    if (restored) return api<T>(path, body, false, method);
+  }
+  if (!response.ok) {
+    if (response.status === 401 && !publicAuth.has(path)) resetAuth("expired");
+    throw new ApiError(response.status);
+  }
+  const data = response.status === 204 ? undefined : await response.json();
+  if (epoch !== authEpoch) throw new StaleAuthOperation();
+  return data as T;
+}
+export async function authenticate(
+  path: "/auth/login" | "/auth/register",
+  body: unknown,
+) {
+  ensureCoordination();
+  resetAuth("account");
+  await authLock(async () => {
+    const control = syncControl();
+    if (control.logoutPending || logoutPending) throw new LogoutPendingError();
+    // Capture after acquiring the lock and observing older committed transitions.
+    const epoch = authEpoch;
+    const result = await api<{ accessToken: string }>(path, body, false);
+    if (epoch !== authEpoch) throw new StaleAuthOperation();
+    commitControl(false);
+    if (logoutPending) {
+      resetAuth("logout-pending");
+      throw new LogoutPendingError();
+    }
+    accessToken = result.accessToken;
+  });
+}
+export function restore(
+  force = false,
+  failedToken: string | null = accessToken,
+) {
+  try {
+    ensureCoordination();
+    syncControl();
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  if (logoutPending) return Promise.reject(new LogoutPendingError());
+  if (accessToken && !force) return Promise.resolve(true);
+  if (!pendingRefresh) {
+    const epoch = authEpoch;
+    const running = authLock(async () => {
+      syncControl();
+      if (logoutPending) throw new LogoutPendingError();
+      if (epoch !== authEpoch) throw new StaleAuthOperation();
+      if (accessToken && (!force || accessToken !== failedToken)) return true;
+      try {
+        const result = await api<{ accessToken: string }>(
+          "/auth/refresh",
+          {},
+          false,
+        );
+        if (epoch !== authEpoch) throw new StaleAuthOperation();
+        accessToken = result.accessToken;
+        return true;
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          if (epoch === authEpoch) resetAuth("expired");
+          return false;
+        }
+        throw error;
+      }
+    }).finally(() => {
+      if (pendingRefresh === running) pendingRefresh = null;
+    });
+    pendingRefresh = running;
+  }
+  return pendingRefresh;
+}
+export async function clearRecoveredAuth() {
+  resetAuth("account");
+  try {
+    ensureCoordination();
+    await authLock(async () => {
+      syncControl();
+      commitControl(logoutPending);
+      resetAuth("account");
+    });
+  } catch {
+    // Recovery already succeeded on the server; local coordination must not misreport failure.
+    resetAuth("account");
+  }
+}
+export async function logout() {
+  ensureCoordination();
+  logoutPending = true;
+  resetAuth("logout-pending");
+  const intent = crypto.randomUUID();
+  storeIntent(intent);
+  await authLock(async () => {
+    syncControl();
+    commitControl(true);
+    resetAuth("logout-pending");
+    // Do not clear the persistent pending intent until the server acknowledges revocation.
+    await api("/auth/logout", {}, false);
+    confirmIntent(intent);
+    commitControl(false);
+    resetAuth(logoutPending ? "logout-pending" : "logout");
+    if (logoutPending) throw new LogoutPendingError();
+  });
+}

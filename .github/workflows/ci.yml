@@ -1,0 +1,38 @@
+name: Foundation validation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: taskflow
+          POSTGRES_PASSWORD: ci_only_password
+          POSTGRES_DB: taskflow_test
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U taskflow -d taskflow_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://taskflow:ci_only_password@localhost:5432/taskflow_test?schema=public
+      REDIS_URL: redis://localhost:6379
+      JWT_SECRET: ci-only-random-test-secret-not-for-production-123456
+      WEB_ORIGIN: http://localhost:3000
+      NODE_ENV: test
+      NEXT_PUBLIC_API_URL: http://localhost:4000/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      - run: pnpm db:migrate
+      - run: pnpm format:check
+      - run: pnpm validate
+      - run: pnpm test:integration

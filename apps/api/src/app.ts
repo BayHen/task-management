@@ -1,0 +1,112 @@
+import "reflect-metadata";
+import { Module, RequestMethod } from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import { APP_GUARD } from "@nestjs/core";
+import { JwtModule } from "@nestjs/jwt";
+import { ThrottlerModule, ThrottlerGuard } from "@nestjs/throttler";
+import { LoggerModule, Logger } from "nestjs-pino";
+import { SwaggerModule, DocumentBuilder } from "@nestjs/swagger";
+import helmet from "helmet";
+import cookieParser from "cookie-parser";
+import { json, type Response, type Request, type NextFunction } from "express";
+import { SafeErrorFilter } from "./error.filter";
+import { ENV, Env } from "./config";
+import { PrismaService } from "./prisma.service";
+import { AuthService } from "./auth.service";
+import { AccessGuard, OriginGuard } from "./guards";
+import {
+  AuthController,
+  WorkspaceController,
+  HealthController,
+} from "./controllers";
+import {
+  WorkspaceManagementController,
+  InvitationController,
+} from "./workspace.controller";
+import { WorkspaceService } from "./workspace.service";
+import { PermissionService } from "./permission.service";
+import { EmailService } from "./email.service";
+import { ProjectController } from "./project.controller";
+import { ProjectService } from "./project.service";
+import { TaskController, MyTasksController } from "./task.controller";
+import { TaskService } from "./task.service";
+import { RecoveryController } from "./recovery.controller";
+import { RecoveryService } from "./recovery.service";
+export async function createApp(env: Env) {
+  @Module({
+    imports: [
+      JwtModule.register({}),
+      ThrottlerModule.forRoot([{ ttl: 60000, limit: 300 }]),
+      LoggerModule.forRoot({
+        forRoutes: [{ path: "{*path}", method: RequestMethod.ALL }],
+        pinoHttp: {
+          redact: [
+            "req.headers.authorization",
+            "req.headers.cookie",
+            'res.headers["set-cookie"]',
+          ],
+          autoLogging: env.NODE_ENV !== "test",
+        },
+      }),
+    ],
+    controllers: [
+      RecoveryController,
+      TaskController,
+      MyTasksController,
+      ProjectController,
+      AuthController,
+      WorkspaceController,
+      HealthController,
+      WorkspaceManagementController,
+      InvitationController,
+    ],
+    providers: [
+      RecoveryService,
+      TaskService,
+      ProjectService,
+      PrismaService,
+      AuthService,
+      WorkspaceService,
+      PermissionService,
+      EmailService,
+      AccessGuard,
+      OriginGuard,
+      { provide: ENV, useValue: env },
+      { provide: APP_GUARD, useClass: ThrottlerGuard },
+    ],
+  })
+  class AppModule {}
+  const app = await NestFactory.create(AppModule, {
+    bufferLogs: true,
+    bodyParser: false,
+  });
+  app.useLogger(app.get(Logger));
+  app.useGlobalFilters(new SafeErrorFilter());
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+  app.use(helmet());
+  app.use(json({ limit: "32kb" }));
+  app.use(cookieParser());
+  app.enableCors({
+    origin: env.WEB_ORIGIN,
+    credentials: true,
+    methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  });
+  app.setGlobalPrefix("api");
+  app.enableShutdownHooks();
+  if (env.NODE_ENV !== "production") {
+    const doc = SwaggerModule.createDocument(
+      app,
+      new DocumentBuilder()
+        .setTitle("TaskFlow API")
+        .setVersion("0.1.0")
+        .addBearerAuth()
+        .build(),
+    );
+    SwaggerModule.setup("api/docs", app, doc);
+  }
+  return app;
+}

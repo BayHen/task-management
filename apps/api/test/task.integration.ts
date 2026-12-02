@@ -1,0 +1,762 @@
+import "reflect-metadata";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { config } from "dotenv";
+import { createApp } from "../src/app";
+import { parseEnv } from "../src/config";
+import { PrismaService } from "../src/prisma.service";
+config({ path: "../../.env", quiet: true });
+type Item = {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  title: string;
+  status: string;
+  version: number;
+  position: number;
+  completedAt: string | null;
+  deletedAt: string | null;
+  overdue: boolean;
+  assignees: { userId: string }[];
+};
+type Project = {
+  id: string;
+  version: number;
+  taskCount: number;
+  completedCount: number;
+  progress: number;
+};
+async function run() {
+  if (process.env.NODE_ENV === "production")
+    throw new Error("No production tests");
+  const env = parseEnv({ ...process.env, NODE_ENV: "test" });
+  if (!new URL(env.DATABASE_URL).pathname.endsWith("_test"))
+    throw new Error("Dedicated _test database required");
+  const app = await createApp(env);
+  await app.listen(0, "127.0.0.1");
+  const base = (await app.getUrl()) + "/api",
+    db = app.get(PrismaService),
+    suffix = randomUUID();
+  const users: string[] = [],
+    wids: string[] = [];
+  async function req(
+    path: string,
+    token: string,
+    body?: unknown,
+    method = body === undefined ? "GET" : "POST",
+  ) {
+    return fetch(base + path, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        Origin: env.WEB_ORIGIN,
+        Authorization: "Bearer " + token,
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  }
+  async function register(i: number) {
+    const email = `task-${i}-${suffix}@example.test`;
+    const res = await req("/auth/register", "", {
+      email,
+      password: "test-password-12345",
+      name: "Task QA " + i,
+      workspaceName: "Task QA " + i,
+    });
+    assert.equal(res.status, 201);
+    const { accessToken } = (await res.json()) as { accessToken: string };
+    const user = await db.user.findUniqueOrThrow({ where: { email } });
+    users.push(user.id);
+    wids.push(
+      (await db.membership.findFirstOrThrow({ where: { userId: user.id } }))
+        .workspaceId,
+    );
+    return { user, token: accessToken };
+  }
+  try {
+    const owner = await register(0),
+      member = await register(1),
+      second = await register(2),
+      viewer = await register(3),
+      outside = await register(4);
+    const wid = wids[0]!,
+      root = `/workspaces/${wid}`,
+      projects = root + "/projects";
+    for (const [person, role] of [
+      [member, "MEMBER"],
+      [second, "MEMBER"],
+      [viewer, "VIEWER"],
+    ] as const)
+      await db.membership.create({
+        data: { workspaceId: wid, userId: person.user.id, role },
+      });
+    async function makeProject(name: string) {
+      const res = await req(projects, owner.token, {
+        name,
+        visibility: "PRIVATE",
+      });
+      assert.equal(res.status, 201);
+      return res.json() as Promise<Project>;
+    }
+    const source = await makeProject("Task source"),
+      destination = await makeProject("Task destination");
+    const sourcePath = projects + "/" + source.id,
+      targetPath = projects + "/" + destination.id;
+    async function addMember(pid: string, uid: string) {
+      const p = (await (
+        await req(projects + "/" + pid, owner.token)
+      ).json()) as Project;
+      assert.equal(
+        (
+          await req(projects + `/${pid}/members`, owner.token, {
+            version: p.version,
+            userId: uid,
+          })
+        ).status,
+        201,
+      );
+    }
+    for (const person of [member, second, viewer])
+      await addMember(source.id, person.user.id);
+    const tasks = sourcePath + "/tasks";
+    async function create(
+      title: string,
+      body: Record<string, unknown> = {},
+      token = owner.token,
+    ) {
+      const res = await req(tasks, token, { title, ...body });
+      assert.equal(res.status, 201);
+      return res.json() as Promise<Item>;
+    }
+    async function get(path: string, token = owner.token) {
+      const res = await req(path, token);
+      assert.equal(res.status, 200);
+      return res.json() as Promise<Item>;
+    }
+    let main = await create("Main task", {
+      assigneeIds: [member.user.id],
+      dueAt: "2020-01-01T23:59:59Z",
+      priority: "HIGH",
+    });
+    const mainPath = tasks + "/" + main.id;
+    assert.equal(main.overdue, true);
+    assert.equal(
+      (await req(tasks, viewer.token, { title: "Denied" })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await req(tasks, member.token, {
+          title: "No self assignment",
+          assigneeIds: [member.user.id],
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await req(tasks, owner.token, {
+          title: "Bad viewer",
+          assigneeIds: [viewer.user.id],
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await req(tasks, owner.token, {
+          title: "Bad tenant",
+          assigneeIds: [outside.user.id],
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await req(tasks, owner.token, {
+          title: "Duplicate",
+          assigneeIds: [member.user.id, member.user.id],
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await req(tasks, owner.token, {
+          title: "Bad dates",
+          startAt: "2027-02-01T00:00:00Z",
+          dueAt: "2027-01-01T00:00:00Z",
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await req(tasks, owner.token, {
+          title: "Forged completion",
+          status: "DONE",
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await req(
+          mainPath,
+          second.token,
+          { version: main.version, title: "Not assigned" },
+          "PATCH",
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await req(
+          mainPath,
+          member.token,
+          { version: main.version, title: "Assigned edit" },
+          "PATCH",
+        )
+      ).status,
+      200,
+    );
+    main = await get(mainPath);
+    assert.equal(
+      (
+        await req(mainPath + "/assignees", member.token, {
+          version: main.version,
+          assigneeIds: [second.user.id],
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await req(mainPath + "/assignees", owner.token, {
+          version: main.version,
+          assigneeIds: [member.user.id, second.user.id],
+        })
+      ).status,
+      201,
+    );
+    main = await get(mainPath);
+    assert.equal(main.assignees.length, 2);
+    assert.equal(
+      (
+        await req(
+          mainPath,
+          second.token,
+          { version: main.version, description: "Second assignee edit" },
+          "PATCH",
+        )
+      ).status,
+      200,
+    );
+    main = await get(mainPath);
+    const mine = (await (
+      await req(root + "/my-tasks", member.token)
+    ).json()) as { items: Item[] };
+    assert.ok(mine.items.some((t) => t.id === main.id));
+    assert.equal(
+      (
+        await req(mainPath + "/transition", member.token, {
+          version: main.version,
+          status: "DONE",
+        })
+      ).status,
+      400,
+    );
+    for (const status of ["IN_PROGRESS", "IN_REVIEW"]) {
+      assert.equal(
+        (
+          await req(mainPath + "/transition", member.token, {
+            version: main.version,
+            status,
+          })
+        ).status,
+        201,
+      );
+      main = await get(mainPath);
+    }
+    assert.equal(
+      (
+        await req(mainPath + "/transition", member.token, {
+          version: main.version,
+          status: "DONE",
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await req(mainPath + "/transition", owner.token, {
+          version: main.version,
+          status: "DONE",
+        })
+      ).status,
+      201,
+    );
+    main = await get(mainPath);
+    assert.ok(main.completedAt);
+    assert.equal(main.overdue, false);
+    assert.equal(
+      (
+        await req(mainPath + "/transition", member.token, {
+          version: main.version,
+          status: "IN_PROGRESS",
+        })
+      ).status,
+      403,
+    );
+    const progress = (await (
+      await req(sourcePath, owner.token)
+    ).json()) as Project;
+    assert.equal(progress.progress, 100);
+    assert.equal(
+      (
+        await req(mainPath + "/transition", owner.token, {
+          version: main.version,
+          status: "IN_PROGRESS",
+        })
+      ).status,
+      201,
+    );
+    main = await get(mainPath);
+    assert.equal(main.completedAt, null);
+    const edits = await Promise.all([
+      req(
+        mainPath,
+        owner.token,
+        { version: main.version, title: "Concurrent A" },
+        "PATCH",
+      ),
+      req(
+        mainPath,
+        member.token,
+        { version: main.version, title: "Concurrent B" },
+        "PATCH",
+      ),
+    ]);
+    assert.deepEqual(edits.map((r) => r.status).sort(), [200, 409]);
+    main = await get(mainPath);
+    const creator = await create("Member-created task", {}, member.token);
+    assert.equal(
+      (
+        await req(
+          tasks + "/" + creator.id,
+          second.token,
+          { version: creator.version, title: "Unrelated" },
+          "PATCH",
+        )
+      ).status,
+      403,
+    );
+    const undated = (await (
+      await req(tasks + "?overdue=false", owner.token)
+    ).json()) as { items: Item[] };
+    assert.ok(undated.items.some((t) => t.id === creator.id));
+    assert.equal(
+      (await req(root + `/my-tasks?assigneeId=${second.user.id}`, member.token))
+        .status,
+      400,
+    );
+    const ordered = await Promise.all([
+      create("Order A"),
+      create("Order B"),
+      create("Order C"),
+    ]);
+    for (let i = 0; i < ordered.length; i++)
+      await db.task.update({
+        where: { id: ordered[i]!.id },
+        data: { position: i + 1 },
+      });
+    const a = ordered[0]!,
+      b = ordered[1]!,
+      c = ordered[2]!;
+    assert.equal(
+      (
+        await req(tasks + `/${c.id}/reorder`, owner.token, {
+          version: c.version,
+          beforeId: b.id,
+        })
+      ).status,
+      201,
+    );
+    const orderList = (await (
+      await req(tasks + "?search=Order", owner.token)
+    ).json()) as { items: Item[] };
+    assert.deepEqual(
+      orderList.items.map((t) => t.id),
+      [a.id, c.id, b.id],
+    );
+    const changed = await get(tasks + "/" + a.id);
+    const reorderRace = await Promise.all([
+      req(tasks + `/${a.id}/reorder`, owner.token, {
+        version: changed.version,
+        afterId: b.id,
+      }),
+      req(tasks + `/${a.id}/reorder`, owner.token, {
+        version: changed.version,
+        beforeId: c.id,
+      }),
+    ]);
+    assert.deepEqual(reorderRace.map((r) => r.status).sort(), [201, 409]);
+    assert.equal(
+      await db.task.count({
+        where: {
+          workspaceId: wid,
+          projectId: source.id,
+          title: { startsWith: "Order" },
+        },
+      }),
+      3,
+    );
+    const filtered = (await (
+      await req(tasks + "?priority=HIGH&overdue=true", owner.token)
+    ).json()) as { items: Item[] };
+    assert.equal(filtered.items.length, 1);
+    assert.equal(filtered.items[0]!.id, main.id);
+    assert.equal(
+      (
+        await req(
+          tasks +
+            "?dueAfter=2027-02-01T00%3A00%3A00Z&dueBefore=2027-01-01T00%3A00%3A00Z",
+          owner.token,
+        )
+      ).status,
+      400,
+    );
+    const page1 = (await (
+        await req(tasks + "?pageSize=1&page=1", owner.token)
+      ).json()) as { items: Item[] },
+      page2 = (await (
+        await req(tasks + "?pageSize=1&page=2", owner.token)
+      ).json()) as { items: Item[] };
+    assert.notEqual(page1.items[0]!.id, page2.items[0]!.id);
+    assert.equal((await req(tasks + "?pageSize=101", owner.token)).status, 400);
+    const countBefore = await db.task.count({
+      where: { projectId: source.id, deletedAt: null },
+    });
+    assert.equal(
+      (await req(mainPath, member.token, { version: main.version }, "DELETE"))
+        .status,
+      403,
+    );
+    assert.equal(
+      (await req(mainPath, owner.token, { version: main.version }, "DELETE"))
+        .status,
+      200,
+    );
+    main = await get(mainPath);
+    assert.ok(main.deletedAt);
+    for (const denied of [member, second, viewer])
+      assert.equal((await req(mainPath, denied.token)).status, 404);
+    await db.membership.update({
+      where: {
+        userId_workspaceId: { userId: second.user.id, workspaceId: wid },
+      },
+      data: { role: "MANAGER" },
+    });
+    assert.equal((await req(mainPath, second.token)).status, 200);
+    await db.membership.update({
+      where: {
+        userId_workspaceId: { userId: second.user.id, workspaceId: wid },
+      },
+      data: { role: "MEMBER" },
+    });
+    for (const userId of [second.user.id, owner.user.id]) {
+      const current = await db.project.findUniqueOrThrow({
+        where: { id: source.id },
+      });
+      assert.equal(
+        (
+          await req(sourcePath + "/transfer-ownership", owner.token, {
+            version: current.version,
+            userId,
+          })
+        ).status,
+        201,
+      );
+      if (userId === second.user.id)
+        assert.equal((await req(mainPath, second.token)).status, 200);
+    }
+    assert.equal(
+      ((await (await req(sourcePath, owner.token)).json()) as Project)
+        .taskCount,
+      countBefore - 1,
+    );
+    assert.equal(
+      (
+        (await (await req(root + "/dashboard", owner.token)).json()) as {
+          tasks: number;
+        }
+      ).tasks,
+      countBefore - 1,
+    );
+    assert.equal(
+      (
+        (await (await req(root + "/my-tasks", member.token)).json()) as {
+          items: Item[];
+        }
+      ).items.some((t) => t.id === main.id),
+      false,
+    );
+    assert.equal(
+      (await req(tasks + "?deleted=true", viewer.token)).status,
+      403,
+    );
+    assert.equal(
+      (
+        (await (await req(tasks + "?deleted=true", owner.token)).json()) as {
+          total: number;
+        }
+      ).total,
+      1,
+    );
+    assert.equal(
+      (await req(mainPath + "/restore", owner.token, { version: main.version }))
+        .status,
+      201,
+    );
+    main = await get(mainPath);
+    assert.equal(main.deletedAt, null);
+    assert.equal(main.assignees.length, 2);
+    assert.equal(
+      (
+        await req(mainPath + "/move", owner.token, {
+          version: main.version,
+          projectId: destination.id,
+        })
+      ).status,
+      400,
+    );
+    main = await get(mainPath);
+    assert.equal(main.projectId, source.id);
+    assert.equal(main.assignees.length, 2);
+    await addMember(destination.id, member.user.id);
+    await addMember(destination.id, second.user.id);
+    const moved = await req(mainPath + "/move", owner.token, {
+      version: main.version,
+      projectId: destination.id,
+    });
+    assert.equal(moved.status, 201);
+    main = (await moved.json()) as Item;
+    assert.equal(main.assignees.length, 2);
+    assert.equal((await req(mainPath, owner.token)).status, 404);
+    const newPath = targetPath + "/tasks/" + main.id;
+    main = await get(newPath);
+    assert.equal(main.projectId, destination.id);
+    for (const [path, body, method] of [
+      [newPath, undefined, "GET"],
+      [newPath, { version: main.version, title: "Cross" }, "PATCH"],
+      [
+        newPath + "/transition",
+        { version: main.version, status: "TODO" },
+        "POST",
+      ],
+      [
+        newPath + "/assignees",
+        { version: main.version, assigneeIds: [] },
+        "POST",
+      ],
+      [newPath, { version: main.version }, "DELETE"],
+    ] as const)
+      assert.equal((await req(path, outside.token, body, method)).status, 404);
+    assert.equal(
+      (
+        await req(
+          `/workspaces/${wids[4]}/projects/${destination.id}/tasks/${main.id}`,
+          outside.token,
+        )
+      ).status,
+      404,
+    );
+    await assert.rejects(
+      db.taskAssignee.create({
+        data: {
+          taskId: main.id,
+          projectId: destination.id,
+          workspaceId: wids[4]!,
+          userId: outside.user.id,
+        },
+      }),
+      (e) =>
+        typeof e === "object" &&
+        e !== null &&
+        "code" in e &&
+        e.code === "P2003",
+    );
+    const beforeDemotion = await db.task.findMany({
+      where: {
+        workspaceId: wid,
+        assignees: { some: { userId: second.user.id } },
+      },
+    });
+    assert.ok(beforeDemotion.length);
+    assert.equal(
+      (
+        await req(
+          root + "/members/" + second.user.id,
+          owner.token,
+          { role: "VIEWER" },
+          "PATCH",
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      await db.taskAssignee.count({
+        where: { workspaceId: wid, userId: second.user.id },
+      }),
+      0,
+    );
+    assert.equal(
+      (
+        (await (await req(root + "/my-tasks", second.token)).json()) as {
+          total: number;
+        }
+      ).total,
+      0,
+    );
+    for (const task of beforeDemotion)
+      assert.equal(
+        (await db.task.findUniqueOrThrow({ where: { id: task.id } })).version,
+        task.version + 1,
+      );
+    const beforeProjectRemoval = await get(newPath);
+    let dp = (await (await req(targetPath, owner.token)).json()) as Project;
+    assert.equal(
+      (
+        await req(
+          targetPath + `/members/${member.user.id}`,
+          owner.token,
+          { version: dp.version },
+          "DELETE",
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      await db.taskAssignee.count({
+        where: { taskId: main.id, userId: member.user.id },
+      }),
+      0,
+    );
+    assert.equal(
+      (await get(newPath)).version,
+      beforeProjectRemoval.version + 1,
+    );
+    assert.equal((await req(newPath, member.token)).status, 404);
+    await addMember(destination.id, member.user.id);
+    main = await get(newPath);
+    dp = (await (await req(targetPath, owner.token)).json()) as Project;
+    const assignmentRace = await Promise.all([
+      req(newPath + "/assignees", owner.token, {
+        version: main.version,
+        assigneeIds: [member.user.id],
+      }),
+      req(
+        targetPath + `/members/${member.user.id}`,
+        owner.token,
+        { version: dp.version },
+        "DELETE",
+      ),
+    ]);
+    assert.equal(assignmentRace[1]!.status, 200);
+    assert.ok([201, 400].includes(assignmentRace[0]!.status));
+    assert.equal(
+      await db.taskAssignee.count({
+        where: { taskId: main.id, userId: member.user.id },
+      }),
+      0,
+    );
+    main = await get(newPath);
+    assert.equal(
+      (
+        await req(newPath + "/assignees", owner.token, {
+          version: main.version,
+          assigneeIds: [owner.user.id],
+        })
+      ).status,
+      201,
+    );
+    main = await get(newPath);
+    dp = (await (await req(targetPath, owner.token)).json()) as Project;
+    assert.equal(
+      (await req(targetPath + "/archive", owner.token, { version: dp.version }))
+        .status,
+      201,
+    );
+    assert.equal(
+      (
+        await req(
+          newPath,
+          owner.token,
+          { version: main.version, title: "Archived" },
+          "PATCH",
+        )
+      ).status,
+      409,
+    );
+    assert.equal(
+      (await req(targetPath + "/tasks", owner.token, { title: "Archived" }))
+        .status,
+      409,
+    );
+    assert.equal(
+      (
+        await req(newPath + "/transition", owner.token, {
+          version: main.version,
+          status: "TODO",
+        })
+      ).status,
+      409,
+    );
+    assert.equal(
+      (
+        (await (await req(root + "/my-tasks", owner.token)).json()) as {
+          total: number;
+        }
+      ).total,
+      0,
+    );
+    for (const [person, leave] of [
+      [member, true],
+      [second, false],
+    ] as const) {
+      await db.membership.update({
+        where: {
+          userId_workspaceId: { userId: person.user.id, workspaceId: wid },
+        },
+        data: { role: "MEMBER" },
+      });
+      const assigned = await create("Membership cleanup", {
+        assigneeIds: [person.user.id],
+      });
+      const response = leave
+        ? await req(root + "/leave", person.token, {})
+        : await req(
+            root + "/members/" + person.user.id,
+            owner.token,
+            undefined,
+            "DELETE",
+          );
+      assert.ok([200, 201].includes(response.status));
+      const after = await get(tasks + "/" + assigned.id);
+      assert.equal(after.version, assigned.version + 1);
+      assert.equal(after.assignees.length, 0);
+    }
+    console.log(
+      "PASS: canonical task CRUD/soft-delete/restore, multiple assignees and permissions, creator/assignee edits, strict transitions/completion/reopen, invalid dates, overdue, optimistic edit/reorder concurrency, ordering rebalance, My Tasks/filter/pagination, tenant/project FK isolation, atomic moves, role demotion/member removal clearing assignments, assignment/removal race, archived writes denied, progress/dashboard exclude trash",
+    );
+  } finally {
+    await db.workspace.deleteMany({ where: { id: { in: wids } } });
+    await db.user.deleteMany({ where: { id: { in: users } } });
+    await app.close();
+  }
+}
+run().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
