@@ -11,6 +11,7 @@
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",
     "test": "turbo test",
+    "test:browser": "tsc -p tests/browser/tsconfig.json && eslint playwright.config.ts tests/browser && playwright test",
     "validate": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
     "db:generate": "pnpm --filter @taskflow/api db:generate",
     "db:migrate": "pnpm --filter @taskflow/api db:migrate",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^24.10.0",
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "^7.0.1",

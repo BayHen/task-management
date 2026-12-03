@@ -51,7 +51,11 @@ model User {
   memberships         Membership[]
   sessions            Session[]
   createdTasks        Task[]
+  taskComments        TaskComment[]
+  taskAttachments     TaskAttachment[]
   passwordResetTokens PasswordResetToken[]
+  notifications       Notification[]
+  notificationPreference NotificationPreference?
 }
 
 model Workspace {
@@ -63,6 +67,8 @@ model Workspace {
   projects    Project[]
   auditLogs   AuditLog[]
   invitations Invitation[]
+  notifications Notification[]
+  notificationOutbox NotificationOutbox[]
 }
 
 model Membership {
@@ -207,6 +213,10 @@ model Task {
   checklists       Checklist[]
   predecessors     TaskDependency[]  @relation("Successor")
   successors       TaskDependency[]  @relation("Predecessor")
+  comments         TaskComment[]
+  attachments      TaskAttachment[]
+  recurrence       TaskRecurrence? @relation("RecurrenceSource")
+  occurrences      TaskOccurrence[] @relation("RecurrenceGenerated")
 
   @@unique([id, projectId, workspaceId])
   @@index([parentId, projectId, workspaceId])
@@ -215,6 +225,48 @@ model Task {
   @@index([projectId, workspaceId])
   @@index([workspaceId, deletedAt, status, dueAt])
   @@index([projectId, workspaceId, status, position, id])
+}
+
+model TaskComment {
+  id          String        @id @default(uuid()) @db.Uuid
+  taskId      String        @db.Uuid
+  projectId   String        @db.Uuid
+  workspaceId String        @db.Uuid
+  authorId    String        @db.Uuid
+  parentId    String?       @db.Uuid
+  body        String        @db.VarChar(4000)
+  mentions    String[]      @default([]) @db.Uuid
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  editedAt    DateTime?
+  deletedAt   DateTime?
+  task        Task          @relation(fields: [taskId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade)
+  author      User          @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  parent      TaskComment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Restrict)
+  replies     TaskComment[] @relation("CommentReplies")
+
+  @@index([taskId, projectId, workspaceId, createdAt, id])
+}
+
+model TaskAttachment {
+  id          String    @id @default(uuid()) @db.Uuid
+  taskId      String    @db.Uuid
+  projectId   String    @db.Uuid
+  workspaceId String    @db.Uuid
+  uploaderId  String    @db.Uuid
+  storageKey  String    @unique @db.Uuid
+  fileName    String    @db.VarChar(255)
+  mimeType    String    @db.VarChar(120)
+  size        Int
+  sha256      String    @db.Char(64)
+  status      String    @default("PENDING") @db.VarChar(16)
+  createdAt   DateTime  @default(now())
+  deletedAt   DateTime?
+  task        Task      @relation(fields: [taskId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade)
+  uploader    User      @relation(fields: [uploaderId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, status, deletedAt], map: "TaskAttachment_workspace_quota_idx")
+  @@index([taskId, projectId, workspaceId, createdAt, id], map: "TaskAttachment_task_history_idx")
 }
 
 model TaskAssignee {
@@ -237,10 +289,104 @@ model AuditLog {
   workspaceId String    @db.Uuid
   actorId     String    @db.Uuid
   action      String
+  entityType  String?
+  entityId    String?   @db.Uuid
+  changes     Json?
   createdAt   DateTime  @default(now())
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
+  @@index([workspaceId, entityType, entityId, createdAt, id], map: "AuditLog_entity_history_idx")
+}
+
+model NotificationOutbox {
+  id          String    @id @default(uuid()) @db.Uuid
+  dedupeKey   String?   @unique @db.VarChar(160)
+  workspaceId String    @db.Uuid
+  projectId   String?   @db.Uuid
+  taskId      String?   @db.Uuid
+  actorId     String    @db.Uuid
+  recipientId String    @db.Uuid
+  kind        String    @db.VarChar(50)
+  createdAt   DateTime  @default(now())
+  processedAt DateTime?
+  attempts    Int       @default(0)
+  nextAttemptAt DateTime @default(now())
+  lastError   String?   @db.VarChar(100)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  deliveries  NotificationDelivery[]
+
+  @@index([processedAt, nextAttemptAt])
+}
+
+model Notification {
+  id          String    @id @default(uuid()) @db.Uuid
+  outboxId    String    @unique @db.Uuid
+  workspaceId String    @db.Uuid
+  projectId   String?   @db.Uuid
+  taskId      String?   @db.Uuid
+  recipientId String    @db.Uuid
+  kind        String    @db.VarChar(50)
+  createdAt   DateTime  @default(now())
+  readAt      DateTime?
+  recipient   User      @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, workspaceId, readAt, createdAt])
+}
+
+model NotificationDelivery {
+  id            String    @id @default(uuid()) @db.Uuid
+  outboxId      String    @db.Uuid
+  provider      String    @db.VarChar(20)
+  status        String    @default("PENDING") @db.VarChar(20)
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  claimedAt     DateTime?
+  firstAttemptAt DateTime?
+  recipientEmail String?
+  providerId    String?   @db.VarChar(120)
+  lastError     String?   @db.VarChar(100)
+  outbox        NotificationOutbox @relation(fields: [outboxId], references: [id], onDelete: Cascade)
+
+  @@unique([outboxId, provider])
+  @@index([status, nextAttemptAt])
+}
+
+model NotificationPreference {
+  userId      String   @id @db.Uuid
+  inApp       Boolean  @default(true)
+  email       Boolean  @default(false)
+  zalo        Boolean  @default(false)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TaskRecurrence {
+  id           String    @id @default(uuid()) @db.Uuid
+  sourceTaskId String    @unique @db.Uuid
+  sourceTask   Task      @relation("RecurrenceSource", fields: [sourceTaskId], references: [id], onDelete: Cascade)
+  unit         String    @db.VarChar(10)
+  interval     Int       @default(1)
+  timezone     String    @db.VarChar(40)
+  anchorDate   DateTime  @db.Date
+  nextDate     DateTime  @db.Date
+  endDate      DateTime? @db.Date
+  pausedAt     DateTime?
+  lastError    String?   @db.VarChar(100)
+  occurrences  TaskOccurrence[]
+
+  @@index([pausedAt, nextDate])
+}
+
+model TaskOccurrence {
+  id           String    @id @default(uuid()) @db.Uuid
+  recurrenceId String    @db.Uuid
+  date         DateTime  @db.Date
+  taskId       String    @unique @db.Uuid
+  recurrence   TaskRecurrence @relation(fields: [recurrenceId], references: [id], onDelete: Cascade)
+  task         Task      @relation("RecurrenceGenerated", fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([recurrenceId, date])
 }
 
 model Invitation {

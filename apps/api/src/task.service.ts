@@ -18,6 +18,7 @@ import { z } from "zod";
 import { PrismaService } from "./prisma.service";
 import { personalTaskCondition, PersonalTaskView } from "./personal-task";
 import { PermissionService, Transaction } from "./permission.service";
+import { queueNotification } from "./notification.service";
 import {
   input,
   taskCreate,
@@ -56,7 +57,13 @@ const include = {
     orderBy: [{ position: "asc" }, { id: "asc" }],
   },
   parent: { select: { id: true, title: true, status: true, deletedAt: true } },
-  _count: { select: { children: { where: { deletedAt: null } } } },
+  _count: {
+    select: {
+      children: { where: { deletedAt: null } },
+      comments: { where: { deletedAt: null } },
+      attachments: { where: { deletedAt: null, status: "READY" } },
+    },
+  },
   predecessors: {
     include: {
       predecessor: {
@@ -107,9 +114,18 @@ export class TaskService {
     pid: string,
     uid: string,
     action: string,
+    entityId?: string,
+    changes?: Prisma.InputJsonValue,
   ) {
     return tx.auditLog.create({
-      data: { workspaceId: wid, projectId: pid, actorId: uid, action },
+      data: {
+        workspaceId: wid,
+        projectId: pid,
+        actorId: uid,
+        action,
+        ...(entityId ? { entityType: "task", entityId } : {}),
+        ...(changes ? { changes } : {}),
+      },
     });
   }
   private async context(
@@ -255,6 +271,8 @@ export class TaskService {
       checklistCompleted: completed,
       checklistProgress,
       subtaskTotal: task._count.children,
+      commentCount: task._count.comments,
+      attachmentCount: task._count.attachments,
       subtaskCompleted: subtasksDone,
       subtaskProgress,
       progress:
@@ -595,7 +613,16 @@ export class TaskService {
           where: { id: fields.parentId, workspaceId: wid, projectId: pid },
           data: { version: { increment: 1 } },
         });
-      await this.audit(tx, wid, pid, uid, "task.created");
+      await this.audit(tx, wid, pid, uid, "task.created", task.id);
+      for (const recipientId of assigneeIds)
+        await queueNotification(tx, {
+          workspaceId: wid,
+          projectId: pid,
+          taskId: task.id,
+          actorId: uid,
+          recipientId,
+          kind: "TASK_ASSIGNED",
+        });
       return this.result(
         tx,
         await tx.task.findUniqueOrThrow({ where: { id: task.id }, include }),
@@ -637,7 +664,20 @@ export class TaskService {
           data: { version: { increment: 1 } },
         });
       }
-      await this.audit(tx, wid, pid, uid, "task.updated");
+      await this.audit(tx, wid, pid, uid, "task.updated", tid, {
+        ...(data.priority !== undefined && data.priority !== task.priority
+          ? { priority: [task.priority, data.priority] }
+          : {}),
+        ...(data.dueAt !== undefined &&
+        data.dueAt?.getTime() !== task.dueAt?.getTime()
+          ? {
+              dueAt: [
+                task.dueAt?.toISOString() ?? null,
+                data.dueAt?.toISOString() ?? null,
+              ],
+            }
+          : {}),
+      });
       return this.result(tx, result, uid);
     }, options);
   }
@@ -725,7 +765,19 @@ export class TaskService {
           true,
         );
       }
-      await this.audit(tx, wid, pid, uid, "task.status_changed");
+      await this.audit(tx, wid, pid, uid, "task.status_changed", tid, {
+        status: [task.status, data.status],
+      });
+      if (task.status !== data.status)
+        for (const assignee of task.assignees)
+          await queueNotification(tx, {
+            workspaceId: wid,
+            projectId: pid,
+            taskId: tid,
+            actorId: uid,
+            recipientId: assignee.userId,
+            kind: "TASK_STATUS_CHANGED",
+          });
       return this.result(
         tx,
         data.beforeId
@@ -742,7 +794,16 @@ export class TaskService {
     const data = input(taskAssignment, body);
     return this.db.$transaction(async (tx) => {
       await this.policy.lockProject(tx, wid, pid);
-      await this.task(tx, wid, pid, tid, uid, true, data.version, true);
+      const { task } = await this.task(
+        tx,
+        wid,
+        pid,
+        tid,
+        uid,
+        true,
+        data.version,
+        true,
+      );
       await this.validateAssignees(tx, wid, pid, data.assigneeIds);
       await tx.taskAssignee.deleteMany({
         where: { taskId: tid, projectId: pid, workspaceId: wid },
@@ -760,7 +821,32 @@ export class TaskService {
         data: { version: { increment: 1 } },
         include,
       });
-      await this.audit(tx, wid, pid, uid, "task.assignees_changed");
+      await this.audit(tx, wid, pid, uid, "task.assignees_changed", tid, {
+        assignees: [
+          task.assignees.map((person) => person.userId),
+          data.assigneeIds,
+        ],
+      });
+      for (const recipientId of data.assigneeIds)
+        if (!task.assignees.some((person) => person.userId === recipientId))
+          await queueNotification(tx, {
+            workspaceId: wid,
+            projectId: pid,
+            taskId: tid,
+            actorId: uid,
+            recipientId,
+            kind: "TASK_ASSIGNED",
+          });
+      for (const person of task.assignees)
+        if (!data.assigneeIds.includes(person.userId))
+          await queueNotification(tx, {
+            workspaceId: wid,
+            projectId: pid,
+            taskId: tid,
+            actorId: uid,
+            recipientId: person.userId,
+            kind: "TASK_REASSIGNED",
+          });
       return this.result(tx, result, uid);
     }, options);
   }
@@ -804,7 +890,8 @@ export class TaskService {
         where: { workspaceId: wid, projectId: pid, id: { in: ids } },
         data: { priority, version: { increment: 1 } },
       });
-      await this.audit(tx, wid, pid, uid, "task.bulk_updated");
+      for (const id of ids)
+        await this.audit(tx, wid, pid, uid, "task.bulk_updated", id);
       return { count };
     }, options);
   }
@@ -872,6 +959,7 @@ export class TaskService {
         pid,
         uid,
         restore ? "task.restored" : "task.deleted",
+        tid,
       );
       return this.result(tx, result, uid);
     }, options);
@@ -971,7 +1059,7 @@ export class TaskService {
         data.beforeId ?? data.afterId!,
         !!data.beforeId,
       );
-      await this.audit(tx, wid, pid, uid, "task.reordered");
+      await this.audit(tx, wid, pid, uid, "task.reordered", tid);
       return this.result(
         tx,
         await tx.task.findUniqueOrThrow({ where: { id: tid }, include }),
@@ -1040,8 +1128,9 @@ export class TaskService {
           userId,
         })),
       });
-      await this.audit(tx, wid, pid, uid, "task.moved_out");
-      await this.audit(tx, wid, data.projectId, uid, "task.moved_in");
+      await this.audit(tx, wid, data.projectId, uid, "task.moved", tid, {
+        projectId: [pid, data.projectId],
+      });
       void result;
       return this.result(
         tx,
@@ -1096,7 +1185,7 @@ export class TaskService {
         data: { version: { increment: 1 } },
         include,
       });
-      await this.audit(tx, wid, pid, uid, action);
+      await this.audit(tx, wid, pid, uid, action, tid);
       return this.result(tx, updated, uid);
     }, options);
   }

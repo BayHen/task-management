@@ -38,6 +38,17 @@ import { RecoveryController } from "./recovery.controller";
 import { RecoveryService } from "./recovery.service";
 import { PersonalViewController } from "./personal-view.controller";
 import { PersonalViewService } from "./personal-view.service";
+import { CommentController } from "./comment.controller";
+import { CommentService } from "./comment.service";
+import { TaskActivityController } from "./activity.controller";
+import { AttachmentController } from "./attachment.controller";
+import { AttachmentService } from "./attachment.service";
+import { PrivateStorageService } from "./private-storage.service";
+import { attachRealtime } from "./realtime";
+import { NotificationController } from "./notification.controller";
+import { NotificationService } from "./notification.service";
+import { RecurrenceController } from "./recurrence.controller";
+import { RecurrenceService } from "./recurrence.service";
 export async function createApp(env: Env) {
   @Module({
     imports: [
@@ -56,6 +67,11 @@ export async function createApp(env: Env) {
       }),
     ],
     controllers: [
+      AttachmentController,
+      NotificationController,
+      RecurrenceController,
+      TaskActivityController,
+      CommentController,
       TaskRelationsController,
       TaskConfigurationController,
       RecoveryController,
@@ -70,6 +86,11 @@ export async function createApp(env: Env) {
       InvitationController,
     ],
     providers: [
+      AttachmentService,
+      NotificationService,
+      RecurrenceService,
+      PrivateStorageService,
+      CommentService,
       RecoveryService,
       TaskService,
       PersonalViewService,
@@ -107,6 +128,8 @@ export async function createApp(env: Env) {
   });
   app.setGlobalPrefix("api");
   app.enableShutdownHooks();
+  await app.init();
+  attachRealtime(app, env);
   if (env.NODE_ENV !== "production") {
     const doc = SwaggerModule.createDocument(
       app,

@@ -1,0 +1,109 @@
+import "reflect-metadata";
+import { afterEach, expect, it, vi } from "vitest";
+import { Queue, Worker } from "bullmq";
+import { NotificationService } from "../src/notification.service";
+import { PrismaService } from "../src/prisma.service";
+import { PermissionService } from "../src/permission.service";
+import { EmailService } from "../src/email.service";
+import { parseEnv } from "../src/config";
+
+vi.mock("bullmq", () => ({
+  Queue: vi.fn(
+    class {
+      client = Promise.resolve({ status: "ready" });
+      waitUntilReady = vi.fn(async () => undefined);
+      on = vi.fn();
+      upsertJobScheduler = vi.fn(async () => undefined);
+      close = vi.fn(async () => undefined);
+    },
+  ),
+  Worker: vi.fn(
+    class {
+      client = Promise.resolve({ status: "ready" });
+      waitUntilReady = vi.fn(async () => undefined);
+      on = vi.fn();
+      close = vi.fn(async () => undefined);
+    },
+  ),
+}));
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+it("does not create connections when shutdown races initial readiness", async () => {
+  const service = new NotificationService(
+    {} as PrismaService,
+    {} as PermissionService,
+    {} as EmailService,
+    { REDIS_URL: "redis://localhost" } as ReturnType<typeof parseEnv>,
+  );
+  service.onModuleInit();
+  await service.onModuleDestroy();
+  expect(Queue).not.toHaveBeenCalled();
+  expect(Worker).not.toHaveBeenCalled();
+});
+
+it("schedules durable jobs, routes work and closes Redis resources", async () => {
+  const service = new NotificationService(
+    {} as PrismaService,
+    {} as PermissionService,
+    {} as EmailService,
+    parseEnv({
+      WEB_ORIGIN: "http://localhost:3000",
+      DATABASE_URL: "postgresql://localhost/taskflow_test",
+      REDIS_URL: "rediss://worker:p%40ss@localhost:6380/2",
+      JWT_SECRET: "test-secret-with-at-least-32-characters",
+    }),
+  );
+  const deliver = vi.spyOn(service, "deliver").mockResolvedValue();
+  const reminders = vi.spyOn(service, "queueReminders").mockResolvedValue();
+  await service.onModuleInit();
+  await vi.waitFor(async () => expect(await service.workerReady()).toBe(true));
+  expect(Queue).toHaveBeenCalledWith("taskflow-notifications", {
+    connection: expect.objectContaining({
+      url: "rediss://worker:p%40ss@localhost:6380/2",
+      connectTimeout: 1000,
+      maxRetriesPerRequest: 1,
+    }),
+  });
+  const queue = vi.mocked(Queue).mock.instances[0]!;
+  expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+    "outbox",
+    { every: 2000 },
+    expect.objectContaining({ name: "outbox" }),
+  );
+  expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+    "reminders",
+    { every: 3600000 },
+    expect.objectContaining({ name: "reminders" }),
+  );
+  const process = vi.mocked(Worker).mock.calls[0]![1];
+  if (typeof process !== "function")
+    throw new Error("Worker processor required");
+  await process({ name: "outbox" } as Parameters<typeof process>[0]);
+  await process({ name: "reminders" } as Parameters<typeof process>[0]);
+  expect(deliver).toHaveBeenCalledOnce();
+  expect(reminders).toHaveBeenCalledOnce();
+  reminders.mockRejectedValueOnce(new Error("Database unavailable"));
+  await expect(
+    process({ name: "reminders" } as Parameters<typeof process>[0]),
+  ).rejects.toThrow("Database unavailable");
+  await service.onModuleDestroy();
+  expect(vi.mocked(Worker).mock.instances[0]!.close).toHaveBeenCalledOnce();
+  expect(queue.close).toHaveBeenCalledOnce();
+});
+
+it("propagates database failure for job retry and releases the local busy guard", async () => {
+  const transaction = vi
+    .fn()
+    .mockRejectedValue(new Error("Database unavailable"));
+  const service = new NotificationService(
+    { $transaction: transaction } as unknown as PrismaService,
+    {} as PermissionService,
+    { available: () => false } as EmailService,
+    {} as ReturnType<typeof parseEnv>,
+  );
+  await expect(service.deliver()).rejects.toThrow("Database unavailable");
+  await expect(service.deliver()).rejects.toThrow("Database unavailable");
+  expect(transaction).toHaveBeenCalledTimes(2);
+});

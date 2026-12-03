@@ -11,6 +11,7 @@ import {
   NotFoundException,
   ParseUUIDPipe,
   HttpCode,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 import { ApiBearerAuth, ApiBody, ApiTags } from "@nestjs/swagger";
@@ -19,6 +20,7 @@ import { Inject } from "@nestjs/common";
 import { AuthService } from "./auth.service";
 import { AccessGuard, OriginGuard, AuthRequest } from "./guards";
 import { PrismaService } from "./prisma.service";
+import { NotificationService } from "./notification.service";
 import { PermissionService } from "./permission.service";
 import { ENV, Env } from "./config";
 
@@ -223,9 +225,20 @@ export class WorkspaceController {
 }
 @Controller("health")
 export class HealthController {
-  constructor(private readonly db: PrismaService) {}
+  constructor(
+    private readonly db: PrismaService,
+    private readonly notifications: NotificationService,
+  ) {}
   @Get() async check() {
     await this.db.$queryRaw`SELECT 1`;
     return { status: "ok" };
+  }
+  @Get("ready") async ready() {
+    await this.db.$queryRaw`SELECT 1`;
+    if (!(await this.notifications.workerReady()))
+      throw new ServiceUnavailableException(
+        "Notification worker unavailable; pending events retained",
+      );
+    return { status: "ready" };
   }
 }

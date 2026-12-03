@@ -26,6 +26,8 @@ import {
 import { usePreferences } from "@/lib/store";
 import { coreDictionary, CoreText } from "@/lib/core-dictionary";
 import { Button } from "./ui/button";
+import { RealtimeBridge } from "./realtime-bridge";
+import { NotificationCenter } from "./notification-center";
 export type Membership = {
   role: string;
   workspace: { id: string; name: string };
@@ -166,6 +168,16 @@ export function ManagementShell({
         <header className="management-topbar">
           <span>{selected?.workspace.name ?? "TaskFlow"}</span>
           <div>
+            {state === "ready" && selected && (
+              <RealtimeBridge workspaceId={workspaceId} locale={locale} />
+            )}
+            {state === "ready" && selected && (
+              <NotificationCenter
+                workspaceId={workspaceId}
+                t={t}
+                locale={locale}
+              />
+            )}
             <Button
               variant="ghost"
               size="icon"

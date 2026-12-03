@@ -3,6 +3,10 @@ import { TaskGantt } from "./task-gantt";
 import { TaskCalendar, calendarDate, calendarDayKey } from "./task-calendar";
 import { KanbanBoard } from "./kanban-board";
 import { AdvancedTaskDetails } from "./advanced-task";
+import { TaskComments } from "./task-comments";
+import { TaskActivity } from "./task-activity";
+import { TaskAttachments } from "./task-attachments";
+import { TaskRecurrence } from "./task-recurrence";
 import { Fragment, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -2393,6 +2397,37 @@ function TaskContent({
             (role !== "VIEWER" && p.members.some((m) => m.userId === userId)))
         }
       />
+      <TaskComments
+        base={base}
+        userId={userId}
+        canWrite={
+          !item.deletedAt &&
+          !p.archivedAt &&
+          role !== "VIEWER" &&
+          (p.canManage || p.members.some((member) => member.userId === userId))
+        }
+        canModerate={p.canManage}
+        t={t}
+        locale={locale}
+      />
+      <TaskAttachments
+        base={base}
+        userId={userId}
+        canWrite={
+          !item.deletedAt &&
+          !p.archivedAt &&
+          role !== "VIEWER" &&
+          (p.canManage || p.members.some((member) => member.userId === userId))
+        }
+        canModerate={p.canManage}
+        t={t}
+      />
+      <TaskRecurrence
+        base={base}
+        canManage={p.canManage && !item.deletedAt && !p.archivedAt}
+        t={t}
+      />
+      <TaskActivity base={base} locale={locale} t={t} />
       {editing && (
         <CoreDialog title={t.edit} t={t} onClose={() => setEditing(null)}>
           <form

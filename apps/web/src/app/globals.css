@@ -2822,3 +2822,183 @@ nav .sidebar-label {
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+/* Task discussion keeps the existing surface and text hierarchy. */
+.task-comments {
+  margin-top: 1.5rem;
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--surface);
+}
+.task-comments-heading,
+.task-comment-meta,
+.task-comment-context {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+.task-comments-heading h3 {
+  margin: 0;
+}
+.task-comments-heading span,
+.task-comment-meta time,
+.task-comment-meta > span {
+  color: var(--secondary);
+  font-size: 0.8rem;
+}
+.task-comments-list {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0;
+}
+.task-comments-list li {
+  border-top: 1px solid var(--border);
+  padding: 1rem 0;
+}
+.task-comments-list p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0.5rem 0;
+}
+.task-comment-reply {
+  margin-left: clamp(0.75rem, 4vw, 2.5rem);
+}
+.task-comment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+.task-comment-actions button {
+  height: auto;
+  padding: 0.3rem 0.5rem;
+}
+.task-comment-compose {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 1rem;
+}
+.task-comment-compose textarea {
+  width: 100%;
+  min-height: 6rem;
+  resize: vertical;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+.task-comment-compose textarea:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.task-comment-compose > button {
+  justify-self: start;
+}
+.task-comment-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+.task-attachment-list {
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
+}
+.task-attachment-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  border-top: 1px solid var(--border);
+  padding: 0.8rem 0;
+}
+.task-attachment-list li > div:first-child {
+  display: grid;
+  gap: 0.15rem;
+}
+.task-attachment-list small,
+.task-attachment-upload small {
+  color: var(--secondary);
+}
+.task-attachment-upload {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 1rem;
+}
+.task-attachment-upload input {
+  max-width: 100%;
+}
+.task-attachment-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: auto;
+  object-fit: contain;
+}
+.realtime-status {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  margin-right: 0.5rem;
+}
+.notification-badge {
+  min-width: 1rem;
+  height: 1rem;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 0.65rem;
+  display: inline-grid;
+  place-items: center;
+  margin-left: -0.35rem;
+  margin-top: -0.8rem;
+}
+.notification-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 0.75rem 0;
+}
+.notification-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0;
+  max-height: 50vh;
+  overflow: auto;
+}
+.notification-list li {
+  border-bottom: 1px solid var(--border);
+}
+.notification-list button {
+  width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  gap: 0.25rem;
+}
+.notification-list small {
+  color: var(--muted-foreground);
+  width: 100%;
+}
+.notification-new {
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+.notification-preference {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  text-align: left;
+}
+.task-recurrence {
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+  margin-top: 1rem;
+}
+.task-recurrence .core-form {
+  margin-top: 0.75rem;
+}

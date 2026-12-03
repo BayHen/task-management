@@ -24,12 +24,47 @@ const schema = z
       ),
     RESEND_API_KEY: z.string().min(10).optional(),
     EMAIL_FROM: z.email().optional(),
+    STORAGE_DIR: z.string().min(1).optional(),
+    S3_ENDPOINT: z.url().optional(),
+    S3_REGION: z.string().min(1).optional(),
+    S3_BUCKET: z.string().min(1).optional(),
+    S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+    S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
     JWT_SECRET: z
       .string()
       .min(32)
       .refine((v) => !v.startsWith("replace-"), "Generate a random JWT secret"),
   })
   .superRefine((env, ctx) => {
+    if (!!env.RESEND_API_KEY !== !!env.EMAIL_FROM)
+      ctx.addIssue({
+        code: "custom",
+        path: ["EMAIL_FROM"],
+        message: "Complete email configuration required",
+      });
+    const s3 = [
+      env.S3_ENDPOINT,
+      env.S3_REGION,
+      env.S3_BUCKET,
+      env.S3_ACCESS_KEY_ID,
+      env.S3_SECRET_ACCESS_KEY,
+    ];
+    if (s3.some(Boolean) && !s3.every(Boolean))
+      ctx.addIssue({
+        code: "custom",
+        path: ["S3_ENDPOINT"],
+        message: "Complete S3 configuration required",
+      });
+    if (
+      env.NODE_ENV === "production" &&
+      env.S3_ENDPOINT &&
+      !env.S3_ENDPOINT.startsWith("https://")
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["S3_ENDPOINT"],
+        message: "HTTPS required for S3 in production",
+      });
     if (env.NODE_ENV === "production" && !env.WEB_ORIGIN.startsWith("https://"))
       ctx.addIssue({
         code: "custom",

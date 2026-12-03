@@ -44,9 +44,18 @@ export class ProjectService {
     pid: string,
     uid: string,
     action: string,
+    changes?: Prisma.InputJsonValue,
   ) {
     return tx.auditLog.create({
-      data: { workspaceId: wid, projectId: pid, actorId: uid, action },
+      data: {
+        workspaceId: wid,
+        projectId: pid,
+        actorId: uid,
+        action,
+        entityType: "project",
+        entityId: pid,
+        ...(changes ? { changes } : {}),
+      },
     });
   }
   private checkVersion(actual: number, expected: number) {
@@ -345,6 +354,7 @@ export class ProjectService {
         pid,
         uid,
         remove ? "project.member_removed" : "project.member_added",
+        { userId },
       );
       return { ok: true };
     }, options);

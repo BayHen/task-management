@@ -5,6 +5,7 @@ import { config } from "dotenv";
 import { createApp } from "../src/app";
 import { parseEnv } from "../src/config";
 import { PrismaService } from "../src/prisma.service";
+import { PrivateStorageService } from "../src/private-storage.service";
 config({ path: "../../.env", quiet: true });
 type Item = {
   id: string;
@@ -17,6 +18,8 @@ type Item = {
   completedAt: string | null;
   deletedAt: string | null;
   overdue: boolean;
+  commentCount: number;
+  attachmentCount: number;
   assignees: { userId: string }[];
 };
 type Project = {
@@ -39,6 +42,7 @@ async function run() {
     suffix = randomUUID();
   const users: string[] = [],
     wids: string[] = [];
+  let attachmentKey: string | null = null;
   async function req(
     path: string,
     token: string,
@@ -53,6 +57,20 @@ async function run() {
         Authorization: "Bearer " + token,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  }
+  async function upload(
+    path: string,
+    token: string,
+    name: string,
+    bytes: Buffer,
+  ) {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(bytes)]), name);
+    return fetch(base + path, {
+      method: "POST",
+      headers: { Origin: env.WEB_ORIGIN, Authorization: "Bearer " + token },
+      body: form,
     });
   }
   async function register(i: number) {
@@ -139,6 +157,231 @@ async function run() {
       priority: "HIGH",
     });
     const mainPath = tasks + "/" + main.id;
+    const comments = mainPath + "/comments";
+    const attachments = mainPath + "/attachments";
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+    assert.equal(
+      (await upload(attachments, viewer.token, "image.png", png)).status,
+      403,
+    );
+    assert.equal(
+      (await upload(attachments, outside.token, "image.png", png)).status,
+      404,
+    );
+    assert.equal(
+      (await upload(attachments, owner.token, "image.html", png)).status,
+      400,
+    );
+    assert.equal(
+      (
+        await upload(
+          attachments,
+          owner.token,
+          "page.txt",
+          Buffer.from("<script>x</script>"),
+        )
+      ).status,
+      400,
+    );
+    const uploaded = await upload(attachments, owner.token, "image.png", png);
+    assert.equal(uploaded.status, 201);
+    const attachment = (await uploaded.json()) as { id: string };
+    attachmentKey = (
+      await db.taskAttachment.findUniqueOrThrow({
+        where: { id: attachment.id },
+      })
+    ).storageKey;
+    assert.equal((await get(mainPath)).attachmentCount, 1);
+    assert.equal((await req(attachments, viewer.token)).status, 200);
+    assert.equal(
+      (await req(attachments + "/" + attachment.id, outside.token)).status,
+      404,
+    );
+    const downloaded = await req(
+      attachments + "/" + attachment.id,
+      owner.token,
+    );
+    assert.equal(downloaded.status, 200);
+    assert.equal(
+      downloaded.headers.get("content-disposition")?.startsWith("attachment"),
+      true,
+    );
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), png);
+    const preview = await req(
+      attachments + "/" + attachment.id + "/preview",
+      owner.token,
+    );
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get("content-type"), "image/png");
+    assert.equal(preview.headers.get("content-disposition"), "inline");
+    const activity = mainPath + "/activity";
+    assert.equal((await req(activity, outside.token)).status, 404);
+    assert.equal((await req(activity, viewer.token)).status, 200);
+    const initialActivityResponse = await req(activity, owner.token);
+    assert.equal(initialActivityResponse.status, 200);
+    const initialActivity = (await initialActivityResponse.json()) as {
+      total: number;
+      items: { action: string }[];
+    };
+    assert.equal(initialActivity.total, 2);
+    assert.equal(initialActivity.items[0]?.action, "attachment.uploaded");
+    const mentionable = await req(
+      comments + "/mentionable?search=Task",
+      member.token,
+    );
+    assert.equal(mentionable.status, 200);
+    assert.ok(
+      ((await mentionable.json()) as { id: string }[]).some(
+        (person) => person.id === second.user.id,
+      ),
+    );
+    assert.equal((await req(comments, outside.token)).status, 404);
+    assert.equal((await req(comments, viewer.token)).status, 200);
+    assert.equal(
+      (await req(comments + "/mentionable", viewer.token)).status,
+      403,
+    );
+    const privateTaskResponse = await req(targetPath + "/tasks", owner.token, {
+      title: "Private mention test",
+    });
+    assert.equal(privateTaskResponse.status, 201);
+    const privateTask = (await privateTaskResponse.json()) as { id: string };
+    assert.equal(
+      (
+        await req(
+          targetPath + "/tasks/" + privateTask.id + "/comments",
+          owner.token,
+          { body: "Private", mentions: [member.user.id] },
+        )
+      ).status,
+      400,
+    );
+    await db.task.delete({ where: { id: privateTask.id } });
+    assert.equal(
+      (await req(comments, viewer.token, { body: "Denied" })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await req(comments, member.token, {
+          body: "Wrong mention",
+          mentions: [outside.user.id],
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await req(comments, member.token, {
+          body: "Wrong parent",
+          parentId: randomUUID(),
+        })
+      ).status,
+      400,
+    );
+    const firstCommentResponse = await req(comments, member.token, {
+      body: "<script>alert(1)</script> @Task QA 2",
+      mentions: [second.user.id],
+    });
+    assert.equal(firstCommentResponse.status, 201);
+    const firstComment = (await firstCommentResponse.json()) as {
+      id: string;
+      authorId: string;
+    };
+    assert.equal(firstComment.authorId, member.user.id);
+    const replyResponse = await req(comments, owner.token, {
+      body: "Reply",
+      parentId: firstComment.id,
+    });
+    assert.equal(replyResponse.status, 201);
+    const reply = (await replyResponse.json()) as {
+      id: string;
+      parentId: string;
+    };
+    assert.equal(reply.parentId, firstComment.id);
+    assert.equal(
+      (
+        await req(
+          comments + "/" + firstComment.id,
+          owner.token,
+          { body: "Cannot edit" },
+          "PATCH",
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await req(
+          comments + "/" + firstComment.id,
+          member.token,
+          { body: "Edited", mentions: [] },
+          "PATCH",
+        )
+      ).status,
+      200,
+    );
+    const page = await req(comments + "?page=1&pageSize=1", owner.token);
+    assert.equal(page.status, 200);
+    assert.equal(
+      ((await page.json()) as { total: number; items: unknown[] }).total,
+      2,
+    );
+    assert.equal((await get(mainPath)).commentCount, 2);
+    assert.equal(
+      (
+        await req(
+          comments + "/" + firstComment.id,
+          owner.token,
+          undefined,
+          "DELETE",
+        )
+      ).status,
+      200,
+    );
+    const removed = await req(comments, owner.token);
+    assert.equal(removed.status, 200);
+    const removedItems = (await removed.json()) as {
+      items: { id: string; deletedAt: string | null; body: string }[];
+    };
+    assert.equal(
+      removedItems.items.find((item) => item.id === firstComment.id)?.body,
+      "",
+    );
+    assert.ok(
+      removedItems.items.find((item) => item.id === firstComment.id)?.deletedAt,
+    );
+    assert.equal((await get(mainPath)).commentCount, 1);
+    const activityResponse = await req(activity, owner.token);
+    assert.equal(activityResponse.status, 200);
+    const activityPage = (await activityResponse.json()) as {
+      total: number;
+      items: { action: string; changes: unknown }[];
+    };
+    assert.equal(activityPage.total, 6);
+    assert.deepEqual(
+      activityPage.items.map((entry) => entry.action),
+      [
+        "comment.deleted",
+        "comment.edited",
+        "comment.replied",
+        "comment.created",
+        "attachment.uploaded",
+        "task.created",
+      ],
+    );
+    assert.ok(!JSON.stringify(activityPage).includes("<script>"));
+    assert.equal(
+      (
+        await req(
+          comments + "/" + firstComment.id,
+          member.token,
+          { body: "After delete" },
+          "PATCH",
+        )
+      ).status,
+      404,
+    );
     assert.equal(main.overdue, true);
     assert.equal(
       (await req(tasks, viewer.token, { title: "Denied" })).status,
@@ -547,6 +790,24 @@ async function run() {
     const newPath = targetPath + "/tasks/" + main.id;
     main = await get(newPath);
     assert.equal(main.projectId, destination.id);
+    assert.equal(main.attachmentCount, 1);
+    assert.equal(
+      (await req(newPath + "/attachments/" + attachment.id, owner.token))
+        .status,
+      200,
+    );
+    assert.equal(main.commentCount, 1);
+    const movedActivity = await req(newPath + "/activity", owner.token);
+    assert.equal(movedActivity.status, 200);
+    const movedHistory = (await movedActivity.json()) as {
+      items: { action: string }[];
+    };
+    assert.ok(
+      movedHistory.items.some((entry) => entry.action === "task.created"),
+    );
+    assert.ok(
+      movedHistory.items.some((entry) => entry.action === "task.moved"),
+    );
     for (const [path, body, method] of [
       [newPath, undefined, "GET"],
       [newPath, { version: main.version, title: "Cross" }, "PATCH"],
@@ -751,6 +1012,8 @@ async function run() {
       "PASS: canonical task CRUD/soft-delete/restore, multiple assignees and permissions, creator/assignee edits, strict transitions/completion/reopen, invalid dates, overdue, optimistic edit/reorder concurrency, ordering rebalance, My Tasks/filter/pagination, tenant/project FK isolation, atomic moves, role demotion/member removal clearing assignments, assignment/removal race, archived writes denied, progress/dashboard exclude trash",
     );
   } finally {
+    if (attachmentKey)
+      await app.get(PrivateStorageService).remove(attachmentKey);
     await db.workspace.deleteMany({ where: { id: { in: wids } } });
     await db.user.deleteMany({ where: { id: { in: users } } });
     await app.close();

@@ -36,6 +36,9 @@ type ResetReason =
   | "logout"
   | "remote";
 let accessToken: string | null = null;
+export function currentAccessToken() {
+  return accessToken;
+}
 let authEpoch = 0;
 let pendingRefresh: Promise<boolean> | null = null;
 let initialized = false;
@@ -212,6 +215,86 @@ export async function api<T>(
   const data = response.status === 204 ? undefined : await response.json();
   if (epoch !== authEpoch) throw new StaleAuthOperation();
   return data as T;
+}
+
+export async function apiUpload<T>(
+  path: string,
+  file: File,
+  progress: (percent: number) => void,
+  retry = true,
+): Promise<T> {
+  ensureCoordination();
+  syncControl();
+  if (logoutPending) throw new LogoutPendingError();
+  const epoch = authEpoch;
+  const sentToken = accessToken;
+  const response = await authLock(
+    () =>
+      new Promise<{ status: number; text: string }>((resolve, reject) => {
+        if (epoch !== authEpoch || logoutPending) {
+          reject(new StaleAuthOperation());
+          return;
+        }
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", base + path);
+        xhr.withCredentials = true;
+        xhr.timeout = 60000;
+        if (sentToken)
+          xhr.setRequestHeader("Authorization", "Bearer " + sentToken);
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable)
+            progress(Math.round((event.loaded / event.total) * 100));
+        };
+        xhr.onload = () =>
+          resolve({ status: xhr.status, text: xhr.responseText });
+        xhr.onerror = () => reject(new ApiError(503));
+        xhr.ontimeout = () => reject(new ApiError(503));
+        const form = new FormData();
+        form.append("file", file);
+        xhr.send(form);
+      }),
+  );
+  syncControl();
+  if (epoch !== authEpoch) throw new StaleAuthOperation();
+  if (response.status === 401 && retry) {
+    const restored =
+      (accessToken && accessToken !== sentToken) ||
+      (await restore(true, sentToken));
+    if (epoch !== authEpoch) throw new StaleAuthOperation();
+    if (restored) return apiUpload<T>(path, file, progress, false);
+  }
+  if (response.status === 401) resetAuth("expired");
+  if (response.status < 200 || response.status >= 300)
+    throw new ApiError(response.status);
+  return JSON.parse(response.text) as T;
+}
+
+export async function apiDownload(path: string, retry = true): Promise<Blob> {
+  ensureCoordination();
+  syncControl();
+  if (logoutPending) throw new LogoutPendingError();
+  const epoch = authEpoch;
+  const sentToken = accessToken;
+  const response = await fetch(base + path, {
+    credentials: "include",
+    headers: sentToken ? { Authorization: "Bearer " + sentToken } : {},
+  });
+  syncControl();
+  if (epoch !== authEpoch) throw new StaleAuthOperation();
+  if (response.status === 401 && retry) {
+    const restored =
+      (accessToken && accessToken !== sentToken) ||
+      (await restore(true, sentToken));
+    if (epoch !== authEpoch) throw new StaleAuthOperation();
+    if (restored) return apiDownload(path, false);
+  }
+  if (!response.ok) {
+    if (response.status === 401) resetAuth("expired");
+    throw new ApiError(response.status);
+  }
+  const blob = await response.blob();
+  if (epoch !== authEpoch) throw new StaleAuthOperation();
+  return blob;
 }
 export async function authenticate(
   path: "/auth/login" | "/auth/register",

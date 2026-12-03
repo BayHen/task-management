@@ -10,7 +10,9 @@ allowBuilds:
   argon2: true
   esbuild: true
   sharp: true
+  msgpackr-extract: false
 strictPeerDependencies: true
 overrides:
   deepmerge-ts: ^8.0.0
   effect: ^3.22.1
+  ws: 8.23.1

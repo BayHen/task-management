@@ -151,6 +151,8 @@ export type TaskSummary = {
   checklistCompleted: number;
   subtaskProgress: number;
   subtaskTotal: number;
+  commentCount: number;
+  attachmentCount: number;
   subtaskCompleted: number;
   progress: number;
   blockedBy: string[];

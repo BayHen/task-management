@@ -122,6 +122,9 @@ export class WorkspaceService {
             workspaceId,
             actorId: userId,
             action: "workspace.ownership_transferred",
+            entityType: "workspace",
+            entityId: workspaceId,
+            changes: { previousOwnerId: userId, nextOwnerId: targetId },
           },
         });
         return { ok: true };
@@ -143,7 +146,14 @@ export class WorkspaceService {
           where: { userId_workspaceId: { userId, workspaceId } },
         });
         await tx.auditLog.create({
-          data: { workspaceId, actorId: userId, action: "workspace.left" },
+          data: {
+            workspaceId,
+            actorId: userId,
+            action: "workspace.left",
+            entityType: "workspace",
+            entityId: workspaceId,
+            changes: { userId },
+          },
         });
         return { ok: true };
       },
@@ -183,6 +193,9 @@ export class WorkspaceService {
             workspaceId,
             actorId: userId,
             action: remove ? "member.removed" : "member.role_changed",
+            entityType: "workspace",
+            entityId: workspaceId,
+            changes: { userId: targetId, role: [target.role, next ?? null] },
           },
         });
         return { ok: true };
