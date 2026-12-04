@@ -123,7 +123,12 @@ export class CommentService {
     return this.db.$transaction(
       async (tx) => {
         await this.context(tx, wid, pid, tid, uid);
-        const where = { workspaceId: wid, projectId: pid, taskId: tid };
+        const where = {
+          workspaceId: wid,
+          projectId: pid,
+          taskId: tid,
+          deletedAt: null,
+        };
         const [items, total] = await Promise.all([
           tx.taskComment.findMany({
             where,

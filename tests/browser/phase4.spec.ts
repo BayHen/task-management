@@ -177,7 +177,7 @@ test.describe.serial("Phase 4 real Chromium", () => {
   });
   test.afterEach(() => expect(errors).toEqual([]));
 
-  test("comments, replies, mentions, two-session realtime, history and reload", async () => {
+  test("comments, replies, mentions, two-session realtime and reload without task history", async () => {
     await owner
       .getByRole("textbox", { name: "Comments", exact: true })
       .fill("Browser comment @Mem");
@@ -202,14 +202,7 @@ test.describe.serial("Phase 4 real Chromium", () => {
     await expect(
       owner.getByText("Browser reply persisted", { exact: true }),
     ).toBeVisible();
-    await expect(owner.locator("#task-activity-title")).toHaveText(
-      "Activity history",
-    );
-    await expect(
-      owner
-        .locator("section[aria-labelledby=task-activity-title]")
-        .getByText("replied", { exact: true }),
-    ).toBeVisible();
+    await expect(owner.locator("#task-activity-title")).toHaveCount(0);
     const comments = (await (
       await call(`${taskPath}/comments`, ownerToken)
     ).json()) as {
@@ -305,6 +298,15 @@ test.describe.serial("Phase 4 real Chromium", () => {
     await expect(
       dialog.getByText(/Bạn được nhắc đến|You were mentioned/),
     ).toBeVisible();
+    const notificationSize = await dialog
+      .locator(".notification-list button")
+      .first()
+      .boundingBox();
+    expect(notificationSize?.height).toBeGreaterThanOrEqual(80);
+    await member.screenshot({
+      path: test.info().outputPath("notification-readable.png"),
+      animations: "disabled",
+    });
     const initialUnread = Number(
       await member.locator(".notification-badge").textContent(),
     );
@@ -365,11 +367,8 @@ test.describe.serial("Phase 4 real Chromium", () => {
       `/workspaces/${wid}/projects/${pid}/tasks/${occurrence.taskId}`,
     );
     await english(generated);
-    await expect(
-      generated
-        .locator("section[aria-labelledby=task-activity-title]")
-        .getByText("created a recurring task", { exact: true }),
-    ).toBeVisible();
+    await expect(generated.locator(".task-detail-intro")).toBeVisible();
+    await expect(generated.locator("#task-activity-title")).toHaveCount(0);
     await generated.close();
     await section.getByRole("button", { name: "Pause", exact: true }).click();
     await expect(

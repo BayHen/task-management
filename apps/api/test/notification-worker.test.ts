@@ -107,3 +107,22 @@ it("propagates database failure for job retry and releases the local busy guard"
   await expect(service.deliver()).rejects.toThrow("Database unavailable");
   expect(transaction).toHaveBeenCalledTimes(2);
 });
+
+it("keeps the API connected without starting a consumer or scheduler", async () => {
+  const service = new NotificationService(
+    {} as PrismaService,
+    {} as PermissionService,
+    {} as EmailService,
+    { REDIS_URL: "redis://localhost", SERVICE_ROLE: "api" } as ReturnType<
+      typeof parseEnv
+    >,
+  );
+  service.onModuleInit();
+  await vi.waitFor(async () => expect(await service.workerReady()).toBe(true));
+  expect(Worker).not.toHaveBeenCalled();
+  expect(
+    vi.mocked(Queue).mock.instances[0]!.upsertJobScheduler,
+  ).not.toHaveBeenCalled();
+  await service.onModuleDestroy();
+  expect(await service.workerReady()).toBe(false);
+});

@@ -60,8 +60,30 @@ export class AttachmentService implements OnModuleInit, OnModuleDestroy {
     if (this.cleanupTimer) clearInterval(this.cleanupTimer);
   }
 
-  private async reconcile() {
+  async reconcile() {
     try {
+      while (true) {
+        const cleanup = await this.db.storageCleanup.findMany({
+          take: 100,
+          orderBy: [{ createdAt: "asc" }, { storageKey: "asc" }],
+        });
+        let removed = 0;
+        for (const item of cleanup) {
+          try {
+            await this.storage.remove(item.storageKey);
+            await this.db.storageCleanup.deleteMany({
+              where: {
+                storageKey: item.storageKey,
+                workspaceId: item.workspaceId,
+              },
+            });
+            removed++;
+          } catch {
+            // Keep the key for a retry after storage recovers.
+          }
+        }
+        if (cleanup.length < 100 || removed < 100) break;
+      }
       const stale = await this.db.taskAttachment.findMany({
         where: {
           OR: [

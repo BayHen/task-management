@@ -31,14 +31,20 @@ export function NotificationCenter({
   workspaceId,
   t,
   locale,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   workspaceId: string;
   t: CoreText;
   locale: "vi" | "en";
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const router = useRouter();
   const client = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = onOpenChange ?? setInternalOpen;
   const [unread, setUnread] = useState(false);
   const [page, setPage] = useState(1);
   const [error, setError] = useState("");

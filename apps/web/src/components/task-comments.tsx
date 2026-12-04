@@ -17,7 +17,6 @@ type Comment = {
   mentionPeople: Person[];
   createdAt: string;
   editedAt: string | null;
-  deletedAt: string | null;
 };
 type Person = { id: string; name: string };
 
@@ -92,7 +91,6 @@ export function TaskComments({
       );
       reset();
       await client.invalidateQueries({ queryKey: ["task-comments", base] });
-      await client.invalidateQueries({ queryKey: ["task-activity", base] });
       await client.invalidateQueries({ queryKey: ["task"] });
       await client.invalidateQueries({ queryKey: ["tasks"] });
     } catch (cause) {
@@ -108,8 +106,9 @@ export function TaskComments({
     setError("");
     try {
       await api(`${path}/${id}`, undefined, true, "DELETE");
+      if (editingId === id || parentId === id) reset();
+      if (page > 1 && comments.data?.items.length === 1) setPage(page - 1);
       await client.invalidateQueries({ queryKey: ["task-comments", base] });
-      await client.invalidateQueries({ queryKey: ["task-activity", base] });
       await client.invalidateQueries({ queryKey: ["task"] });
       await client.invalidateQueries({ queryKey: ["tasks"] });
     } catch (cause) {
@@ -149,12 +148,10 @@ export function TaskComments({
                     timeStyle: "short",
                   }).format(new Date(comment.createdAt))}
                 </time>
-                {comment.editedAt && !comment.deletedAt && (
-                  <span>· {t.commentEdited}</span>
-                )}
+                {comment.editedAt && <span>· {t.commentEdited}</span>}
               </div>
-              <p>{comment.deletedAt ? t.commentDeleted : comment.body}</p>
-              {!comment.deletedAt && canWrite && (
+              <p>{comment.body}</p>
+              {canWrite && (
                 <div className="task-comment-actions">
                   <Button
                     variant="ghost"

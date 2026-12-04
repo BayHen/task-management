@@ -46,7 +46,8 @@ model User {
   id                  String               @id @default(uuid()) @db.Uuid
   email               String               @unique
   name                String
-  passwordHash        String
+  passwordHash        String?
+  googleSubject       String?              @unique @db.VarChar(255)
   createdAt           DateTime             @default(now())
   memberships         Membership[]
   sessions            Session[]
@@ -56,6 +57,13 @@ model User {
   passwordResetTokens PasswordResetToken[]
   notifications       Notification[]
   notificationPreference NotificationPreference?
+}
+
+model GoogleLoginChallenge {
+  tokenHash String @id @db.Char(64)
+  expiresAt DateTime
+
+  @@index([expiresAt])
 }
 
 model Workspace {
@@ -72,6 +80,7 @@ model Workspace {
 }
 
 model Membership {
+  capacityMinutesPerWeek Int?
   userId      String        @db.Uuid
   workspaceId String        @db.Uuid
   role        WorkspaceRole @default(MEMBER)
@@ -297,6 +306,14 @@ model AuditLog {
 
   @@index([workspaceId, createdAt])
   @@index([workspaceId, entityType, entityId, createdAt, id], map: "AuditLog_entity_history_idx")
+}
+
+model StorageCleanup {
+  storageKey  String   @id
+  workspaceId String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
 }
 
 model NotificationOutbox {

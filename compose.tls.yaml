@@ -1,0 +1,13 @@
+services:
+  proxy:
+    environment:
+      WEB_ORIGIN: ${WEB_ORIGIN:?Set HTTPS WEB_ORIGIN}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - envsubst '$$WEB_ORIGIN' < /etc/nginx/nginx.conf > /tmp/nginx.conf && exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+    ports: !override
+      - "${TASKFLOW_BIND_ADDRESS:-127.0.0.1}:${TASKFLOW_HTTP_PORT:-8080}:8080"
+      - "${TASKFLOW_BIND_ADDRESS:-127.0.0.1}:${TASKFLOW_HTTPS_PORT:-8443}:8443"
+    volumes: !override
+      - ./nginx.tls.conf:/etc/nginx/nginx.conf:ro
+      - ${TASKFLOW_TLS_DIR:?Set directory containing fullchain.pem and privkey.pem}:/etc/nginx/tls:ro

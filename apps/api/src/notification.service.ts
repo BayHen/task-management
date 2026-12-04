@@ -100,15 +100,29 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
   }
 
   async workerReady() {
-    if (!this.ready || !this.queue || !this.worker) return false;
+    if (!this.ready || !this.queue) return false;
     try {
       return (
         (await this.queue.client).status === "ready" &&
-        (await this.worker.client).status === "ready"
+        (this.env.SERVICE_ROLE === "api" ||
+          (!!this.worker && (await this.worker.client).status === "ready"))
       );
     } catch {
       return false;
     }
+  }
+
+  async queueHealth() {
+    if (!this.queue || !(await this.workerReady())) return { ready: false };
+    return {
+      ready: true,
+      ...(await this.queue.getJobCounts(
+        "active",
+        "waiting",
+        "failed",
+        "delayed",
+      )),
+    };
   }
 
   private async recoverWorker() {
@@ -148,6 +162,10 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       removeOnFail: 100,
     };
     await this.queue.waitUntilReady();
+    if (this.env.SERVICE_ROLE === "api") {
+      this.ready = true;
+      return;
+    }
     await this.queue.upsertJobScheduler(
       "outbox",
       { every: 2000 },

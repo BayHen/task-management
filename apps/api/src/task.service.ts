@@ -767,6 +767,7 @@ export class TaskService {
       }
       await this.audit(tx, wid, pid, uid, "task.status_changed", tid, {
         status: [task.status, data.status],
+        workflowStatusId: [task.workflowStatusId, workflow.id],
       });
       if (task.status !== data.status)
         for (const assignee of task.assignees)

@@ -343,14 +343,14 @@ async function run() {
     assert.equal(removed.status, 200);
     const removedItems = (await removed.json()) as {
       items: { id: string; deletedAt: string | null; body: string }[];
+      total: number;
     };
     assert.equal(
-      removedItems.items.find((item) => item.id === firstComment.id)?.body,
-      "",
+      removedItems.items.some((item) => item.id === firstComment.id),
+      false,
     );
-    assert.ok(
-      removedItems.items.find((item) => item.id === firstComment.id)?.deletedAt,
-    );
+    assert.equal(removedItems.total, 1);
+    assert.equal(removedItems.items.length, 1);
     assert.equal((await get(mainPath)).commentCount, 1);
     const activityResponse = await req(activity, owner.token);
     assert.equal(activityResponse.status, 200);
@@ -508,9 +508,9 @@ async function run() {
           status: "DONE",
         })
       ).status,
-      400,
+      403,
     );
-    for (const status of ["IN_PROGRESS", "IN_REVIEW"]) {
+    for (const status of ["IN_PROGRESS", "BLOCKED", "IN_PROGRESS"]) {
       assert.equal(
         (
           await req(mainPath + "/transition", member.token, {

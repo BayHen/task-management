@@ -6,7 +6,7 @@ import "reflect-metadata";
 import { Module, RequestMethod } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { APP_GUARD } from "@nestjs/core";
-import { JwtModule } from "@nestjs/jwt";
+import { JwtModule, JwtService } from "@nestjs/jwt";
 import { ThrottlerModule, ThrottlerGuard } from "@nestjs/throttler";
 import { LoggerModule, Logger } from "nestjs-pino";
 import { SwaggerModule, DocumentBuilder } from "@nestjs/swagger";
@@ -49,14 +49,48 @@ import { NotificationController } from "./notification.controller";
 import { NotificationService } from "./notification.service";
 import { RecurrenceController } from "./recurrence.controller";
 import { RecurrenceService } from "./recurrence.service";
+import { AnalyticsService } from "./analytics.service";
+import { GoogleIdentityService } from "./google-identity.service";
+import { WorkloadService } from "./workload.service";
+import { WorkloadController } from "./workload.controller";
+import { ReportService } from "./report.service";
+import { ReportController } from "./report.controller";
+import { SearchService } from "./search.service";
+import { SearchController } from "./search.controller";
+import { correlationId, requestLog } from "./operational";
+import {
+  RedisRateLimitStorage,
+  workspaceRateTracker,
+} from "./rate-limit.storage";
+import { OperationsService } from "./operations.service";
+import { randomUUID } from "node:crypto";
 export async function createApp(env: Env) {
+  const rateJwt = new JwtService();
   @Module({
     imports: [
       JwtModule.register({}),
-      ThrottlerModule.forRoot([{ ttl: 60000, limit: 300 }]),
+      ThrottlerModule.forRoot({
+        throttlers: [{ ttl: 60000, limit: 300 }],
+        getTracker: (_request, context) =>
+          workspaceRateTracker(
+            context.switchToHttp().getRequest<Request>(),
+            rateJwt,
+            env.JWT_SECRET,
+          ),
+        storage: new RedisRateLimitStorage(
+          env.REDIS_URL,
+          env.NODE_ENV === "test" ? randomUUID() : "taskflow",
+        ),
+      }),
       LoggerModule.forRoot({
         forRoutes: [{ path: "{*path}", method: RequestMethod.ALL }],
         pinoHttp: {
+          genReqId: (request, response) => {
+            const id = correlationId(request.headers["x-request-id"]);
+            response.setHeader("X-Request-Id", id);
+            return id;
+          },
+          serializers: { req: requestLog },
           redact: [
             "req.headers.authorization",
             "req.headers.cookie",
@@ -67,6 +101,9 @@ export async function createApp(env: Env) {
       }),
     ],
     controllers: [
+      SearchController,
+      ReportController,
+      WorkloadController,
       AttachmentController,
       NotificationController,
       RecurrenceController,
@@ -86,6 +123,12 @@ export async function createApp(env: Env) {
       InvitationController,
     ],
     providers: [
+      OperationsService,
+      SearchService,
+      ReportService,
+      GoogleIdentityService,
+      WorkloadService,
+      AnalyticsService,
       AttachmentService,
       NotificationService,
       RecurrenceService,
@@ -112,8 +155,18 @@ export async function createApp(env: Env) {
     bodyParser: false,
   });
   app.useLogger(app.get(Logger));
+  if (env.TRUST_PROXY_HOPS > 0)
+    (app.getHttpAdapter().getInstance() as import("express").Express).set(
+      "trust proxy",
+      env.TRUST_PROXY_HOPS,
+    );
   app.useGlobalFilters(new SafeErrorFilter());
+  const operations = app.get(OperationsService);
   app.use((_req: Request, res: Response, next: NextFunction) => {
+    const started = performance.now();
+    res.once("finish", () =>
+      operations.observe(res.statusCode, performance.now() - started),
+    );
     res.setHeader("Cache-Control", "no-store");
     next();
   });
@@ -124,7 +177,8 @@ export async function createApp(env: Env) {
     origin: env.WEB_ORIGIN,
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Request-Id"],
+    exposedHeaders: ["X-Request-Id"],
   });
   app.setGlobalPrefix("api");
   app.enableShutdownHooks();

@@ -1,18 +1,20 @@
 "use client";
+import { useRememberRecent } from "./recent-items";
 import { TaskGantt } from "./task-gantt";
 import { TaskCalendar, calendarDate, calendarDayKey } from "./task-calendar";
 import { KanbanBoard } from "./kanban-board";
 import { AdvancedTaskDetails } from "./advanced-task";
 import { TaskComments } from "./task-comments";
-import { TaskActivity } from "./task-activity";
 import { TaskAttachments } from "./task-attachments";
 import { TaskRecurrence } from "./task-recurrence";
 import { Fragment, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, ArrowUp, ArrowDown, ListTodo } from "lucide-react";
 import { api } from "@/lib/api";
+import { invalidateTaskMove } from "@/lib/query-invalidation";
+import { PriorityIndicator, StatusBadge } from "./ui/patterns";
 import { CoreText, message } from "@/lib/core-dictionary";
 import { usePreferences } from "@/lib/store";
 import {
@@ -280,6 +282,7 @@ function TaskList({
 }: ManagementContext & { project?: Project; personalViews?: PersonalViews }) {
   const client = useQueryClient();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { locale } = usePreferences();
   const [titleEdit, setTitleEdit] = useState<{
     id: string;
@@ -320,9 +323,9 @@ function TaskList({
     const width = columnWidths[key];
     return width ? { width, minWidth: width } : undefined;
   }
-  const [kanban, setKanban] = useState(false);
-  const [calendar, setCalendar] = useState(false);
-  const [gantt, setGantt] = useState(false);
+  const kanban = !!project && searchParams.get("view") === "board";
+  const calendar = !!project && searchParams.get("view") === "calendar";
+  const gantt = !!project && searchParams.get("view") === "timeline";
   const [calendarCreate, setCalendarCreate] = useState<string | null>(null);
   const [columnPages, setColumnPages] = useState<{
     key: string;
@@ -579,6 +582,10 @@ function TaskList({
       api<
         PageResult<TaskSummary> & { counts?: Record<PersonalTaskView, number> }
       >(base + "?" + params),
+    enabled:
+      !project ||
+      ((!kanban || trash) &&
+        !["summary", "settings"].includes(searchParams.get("view") ?? "list")),
   });
   const boardParams = new URLSearchParams(params);
   boardParams.delete("page");
@@ -893,7 +900,13 @@ function TaskList({
           ...(anchor ? { beforeId: anchor.id } : {}),
         });
       }
-      await client.invalidateQueries();
+      await invalidateTaskMove(
+        client,
+        wid,
+        project.id,
+        task.workflowStatusId,
+        target.id,
+      );
     } catch (error) {
       setBoardPreview(null);
       setError(message(t, error));
@@ -951,61 +964,6 @@ function TaskList({
       : (tasks.data?.items ?? []);
   return (
     <section className="core-section task-section">
-      {project && (
-        <div className="task-view-switch" role="group" aria-label={t.task}>
-          <Button
-            variant={kanban ? "ghost" : "outline"}
-            aria-pressed={!kanban && !calendar && !gantt}
-            onClick={() => {
-              setKanban(false);
-              setCalendar(false);
-              setGantt(false);
-            }}
-          >
-            {t.taskTable}
-          </Button>
-          <Button
-            variant={kanban ? "outline" : "ghost"}
-            aria-pressed={kanban}
-            onClick={() => {
-              setKanban(true);
-              setCalendar(false);
-              setGantt(false);
-              setTrash(false);
-              setSort("position");
-              setDirection("asc");
-              setPage(1);
-            }}
-          >
-            {t.kanban}
-          </Button>
-          <Button
-            variant={calendar ? "outline" : "ghost"}
-            aria-pressed={calendar}
-            onClick={() => {
-              setCalendar(true);
-              setGantt(false);
-              setKanban(false);
-              setTrash(false);
-            }}
-          >
-            {t.calendar}
-          </Button>
-          <Button
-            variant={gantt ? "outline" : "ghost"}
-            aria-pressed={gantt}
-            onClick={() => {
-              setGantt(true);
-              setCalendar(false);
-              setKanban(false);
-              setTrash(false);
-            }}
-          >
-            {t.gantt}
-          </Button>
-        </div>
-      )}
-
       {!project && personalViews && (
         <section className="personal-task-focus" aria-label={t.myTasks}>
           <div
@@ -1587,13 +1545,6 @@ function TaskList({
               : undefined
           }
         />
-      ) : tasks.isPending ? (
-        <p role="status">{t.loading}</p>
-      ) : tasks.error ? (
-        <p role="alert">
-          {message(t, tasks.error)}
-          <Button onClick={() => void tasks.refetch()}>{t.retry}</Button>
-        </p>
       ) : project && kanban && !trash ? (
         configuration.isPending ? (
           <p role="status">{t.loading}</p>
@@ -1639,6 +1590,13 @@ function TaskList({
             }
           />
         )
+      ) : tasks.isPending ? (
+        <p role="status">{t.loading}</p>
+      ) : tasks.error ? (
+        <p role="alert">
+          {message(t, tasks.error)}
+          <Button onClick={() => void tasks.refetch()}>{t.retry}</Button>
+        </p>
       ) : !tasks.data.items.length ? (
         <div className="core-empty">
           <ListTodo size={30} />
@@ -1938,9 +1896,9 @@ function TaskList({
                                 "workflow",
                                 t.status,
                                 task.workflowStatusId,
-                                <span className="core-badge">
+                                <StatusBadge status={task.status}>
                                   {workflowName(task.workflowStatus, t)}
-                                </span>,
+                                </StatusBadge>,
                                 (
                                   configuration.data?.statuses ?? [
                                     task.workflowStatus,
@@ -1968,7 +1926,10 @@ function TaskList({
                                 "priority",
                                 t.priority,
                                 task.priority,
-                                text(t, task.priority),
+                                <PriorityIndicator
+                                  priority={task.priority}
+                                  label={text(t, task.priority)}
+                                />,
                                 priorities.map((priority) => ({
                                   id: priority,
                                   label: text(t, priority),
@@ -2197,6 +2158,7 @@ function TaskContent({
     queryKey: ["task", wid, projectId, taskId],
     queryFn: () => api<Task>(base),
   });
+  useRememberRecent(wid, userId, base, task.data?.title, true);
   const project = useQuery({
     queryKey: ["project", wid, projectId],
     queryFn: () => api<Project>(`/workspaces/${wid}/projects/${projectId}`),
@@ -2265,7 +2227,7 @@ function TaskContent({
   const item = task.data,
     p = project.data;
   return (
-    <>
+    <div className="task-detail-content">
       <Link
         className="core-back"
         href={`/workspaces/${wid}/projects/${projectId}`}
@@ -2289,12 +2251,18 @@ function TaskContent({
       {notice && <p role="status">{t.success}</p>}
       <section className="task-detail-intro">
         <div className="core-list-meta">
-          <span className="core-badge">{text(t, item.status)}</span>
-          <span>{text(t, item.priority)}</span>
+          <StatusBadge status={item.status}>{text(t, item.status)}</StatusBadge>
+          <PriorityIndicator
+            priority={item.priority}
+            label={text(t, item.priority)}
+          />
           {item.deletedAt && <span>{t.deleted}</span>}
           {item.overdue && <span className="task-overdue">{t.overdue}</span>}
           {item.project.archivedAt && <span>{t.archived}</span>}
         </div>
+        <span className="task-identifier">
+          TF-{item.id.slice(0, 8).toUpperCase()}
+        </span>
         <h2>{item.title}</h2>
         <p>{item.description || "—"}</p>
       </section>
@@ -2427,7 +2395,6 @@ function TaskContent({
         canManage={p.canManage && !item.deletedAt && !p.archivedAt}
         t={t}
       />
-      <TaskActivity base={base} locale={locale} t={t} />
       {editing && (
         <CoreDialog title={t.edit} t={t} onClose={() => setEditing(null)}>
           <form
@@ -2579,6 +2546,6 @@ function TaskContent({
           </Button>
         </CoreDialog>
       )}
-    </>
+    </div>
   );
 }

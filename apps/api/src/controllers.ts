@@ -12,6 +12,7 @@ import {
   ParseUUIDPipe,
   HttpCode,
   ServiceUnavailableException,
+  Query,
 } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 import { ApiBearerAuth, ApiBody, ApiTags } from "@nestjs/swagger";
@@ -21,8 +22,12 @@ import { AuthService } from "./auth.service";
 import { AccessGuard, OriginGuard, AuthRequest } from "./guards";
 import { PrismaService } from "./prisma.service";
 import { NotificationService } from "./notification.service";
-import { PermissionService } from "./permission.service";
 import { ENV, Env } from "./config";
+import { AnalyticsService } from "./analytics.service";
+import { GoogleIdentityService } from "./google-identity.service";
+import { hashToken, newToken } from "./security";
+import { input } from "./domain-input";
+import { z } from "zod";
 
 const authBody = {
   type: "object",
@@ -39,6 +44,7 @@ export class AuthController {
   constructor(
     private readonly auth: AuthService,
     private readonly db: PrismaService,
+    private readonly google: GoogleIdentityService,
     @Inject(ENV) private readonly env: Env,
   ) {}
   private cookie(res: Response, token: string) {
@@ -49,6 +55,66 @@ export class AuthController {
       path: "/api/auth",
       maxAge: 7 * 86400000,
     });
+  }
+  @Get("google/config")
+  googleConfig() {
+    return { clientId: this.env.GOOGLE_CLIENT_ID ?? null };
+  }
+  @Post("google/challenge")
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @UseGuards(OriginGuard)
+  async googleChallenge(@Res({ passthrough: true }) res: Response) {
+    if (!this.env.GOOGLE_CLIENT_ID)
+      throw new ServiceUnavailableException("Google login is not configured");
+    const nonce = newToken();
+    await this.db.googleLoginChallenge.deleteMany({
+      where: { expiresAt: { lte: new Date() } },
+    });
+    await this.db.googleLoginChallenge.create({
+      data: {
+        tokenHash: hashToken(nonce),
+        expiresAt: new Date(Date.now() + 10 * 60000),
+      },
+    });
+    res.cookie("taskflow_google", nonce, {
+      httpOnly: true,
+      secure: this.env.NODE_ENV === "production",
+      sameSite: "strict",
+      path: "/api/auth/google",
+      maxAge: 10 * 60000,
+    });
+    return { nonce };
+  }
+  @Post("google")
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @UseGuards(OriginGuard)
+  async googleLogin(
+    @Body() body: unknown,
+    @Req() req: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { credential } = input(
+      z.strictObject({ credential: z.string().min(1).max(8192) }),
+      body,
+    );
+    const token: unknown = req.cookies?.taskflow_google;
+    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{64}$/.test(token))
+      throw new UnauthorizedException();
+    const identity = await this.google.verify(credential);
+    const result = await this.auth.googleSession(
+      token,
+      identity.nonce,
+      identity,
+    );
+    res.clearCookie("taskflow_google", {
+      path: "/api/auth/google",
+      secure: this.env.NODE_ENV === "production",
+      httpOnly: true,
+      sameSite: "strict",
+    });
+    this.cookie(res, result.refreshToken);
+    return { accessToken: result.accessToken };
   }
   private token(req: AuthRequest) {
     const token: unknown = req.cookies?.taskflow_refresh;
@@ -164,7 +230,7 @@ export class AuthController {
 export class WorkspaceController {
   constructor(
     private readonly db: PrismaService,
-    private readonly policy: PermissionService,
+    private readonly analytics: AnalyticsService,
   ) {}
   @Get()
   async list(@Req() req: AuthRequest) {
@@ -177,50 +243,9 @@ export class WorkspaceController {
   async dashboard(
     @Req() req: AuthRequest,
     @Param("id", new ParseUUIDPipe()) id: string,
+    @Query() query: unknown,
   ) {
-    const membership = await this.db.membership.findUnique({
-      where: { userId_workspaceId: { userId: req.user.id, workspaceId: id } },
-    });
-    if (!membership) throw new NotFoundException();
-    const visible = this.policy.projectWhere(id, req.user.id, membership.role);
-    const [projects, tasks, completed, overdue, activity] =
-      await this.db.$transaction([
-        this.db.project.count({ where: { ...visible, archivedAt: null } }),
-        this.db.task.count({
-          where: {
-            workspaceId: id,
-            deletedAt: null,
-            project: { ...visible, archivedAt: null },
-          },
-        }),
-        this.db.task.count({
-          where: {
-            workspaceId: id,
-            deletedAt: null,
-            completedAt: { not: null },
-            project: { ...visible, archivedAt: null },
-          },
-        }),
-        this.db.task.count({
-          where: {
-            workspaceId: id,
-            deletedAt: null,
-            completedAt: null,
-            dueAt: { lt: new Date() },
-            project: { ...visible, archivedAt: null },
-          },
-        }),
-        this.db.auditLog.findMany({
-          where: {
-            workspaceId: id,
-            OR: [{ projectId: null }, { project: visible }],
-          },
-          orderBy: { createdAt: "desc" },
-          take: 8,
-          select: { id: true, action: true, createdAt: true },
-        }),
-      ]);
-    return { projects, tasks, completed, overdue, activity };
+    return this.analytics.dashboard(id, req.user.id, query);
   }
 }
 @Controller("health")
@@ -236,9 +261,7 @@ export class HealthController {
   @Get("ready") async ready() {
     await this.db.$queryRaw`SELECT 1`;
     if (!(await this.notifications.workerReady()))
-      throw new ServiceUnavailableException(
-        "Notification worker unavailable; pending events retained",
-      );
+      throw new ServiceUnavailableException("Service temporarily unavailable");
     return { status: "ready" };
   }
 }

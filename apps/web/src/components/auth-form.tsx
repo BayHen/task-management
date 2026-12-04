@@ -26,6 +26,7 @@ import {
 import { coreDictionary } from "@/lib/core-dictionary";
 import { dictionary } from "@/lib/dictionary";
 import { usePreferences } from "@/lib/store";
+import { GoogleLogin } from "./google-login";
 export function AuthForm({
   register: isRegister = false,
   onSuccess,
@@ -257,6 +258,14 @@ export function AuthForm({
               {coreDictionary[locale].forgotPassword}
             </Link>
           )}
+          <GoogleLogin
+            locale={locale}
+            dark={dark}
+            onSuccess={() => {
+              if (onSuccess) onSuccess();
+              else router.replace("/dashboard");
+            }}
+          />
           {onSwitchMode ? (
             <button
               type="button"

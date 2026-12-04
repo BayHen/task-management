@@ -12,12 +12,31 @@ process.env.DATABASE_URL = database;
 const env = parseEnv({
   NODE_ENV: "test",
   DATABASE_URL: database,
-  REDIS_URL: "redis://localhost:56379/14",
+  REDIS_URL: process.env.BROWSER_REDIS_URL ?? "redis://localhost:56379/14",
   WEB_ORIGIN: "http://localhost:3100",
   JWT_SECRET: "browser-test-only-secret-at-least-48-characters-123",
+  GOOGLE_CLIENT_ID: process.env.TEST_GOOGLE_PUBLIC_KEY
+    ? "synthetic.apps.googleusercontent.com"
+    : undefined,
   STORAGE_DIR: fileURLToPath(
     new URL("../../.test-build/browser-uploads", import.meta.url),
   ),
 });
+if (process.env.TEST_GOOGLE_PUBLIC_KEY) {
+  const {
+    OAuth2Client,
+  } = require("../../apps/api/node_modules/google-auth-library");
+  const {
+    CertificateFormat,
+  } = require("../../apps/api/node_modules/google-auth-library/build/src/auth/oauth2client");
+  const certificate = Buffer.from(
+    process.env.TEST_GOOGLE_PUBLIC_KEY,
+    "base64",
+  ).toString("utf8");
+  OAuth2Client.prototype.getFederatedSignonCertsAsync = async () => ({
+    certs: { synthetic: certificate },
+    format: CertificateFormat.PEM,
+  });
+}
 const app = await createApp(env);
 await app.listen(4100, "127.0.0.1");

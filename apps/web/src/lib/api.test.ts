@@ -31,6 +31,23 @@ const deferred = <T>() => {
   return { promise, resolve };
 };
 describe("authenticated client lifecycle", () => {
+  it("uses canonical session handling for Google and never refreshes a rejected Google credential", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(200, { accessToken: "google-session" }))
+      .mockResolvedValueOnce(response(200, { id: "google-user" }))
+      .mockResolvedValueOnce(response(401));
+    vi.stubGlobal("fetch", fetcher);
+    const client = await import("./api");
+    await client.authenticate("/auth/google", {
+      credential: "signed-google-token",
+    });
+    expect(await client.api("/auth/me")).toEqual({ id: "google-user" });
+    await expect(
+      client.authenticate("/auth/google", { credential: "invalid" }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
   it("deduplicates refresh and retries authenticated /auth/me on expiry", async () => {
     const fetcher = vi
       .fn()

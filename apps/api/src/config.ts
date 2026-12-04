@@ -8,7 +8,9 @@ const schema = z
     NODE_ENV: z
       .enum(["development", "test", "production"])
       .default("development"),
+    SERVICE_ROLE: z.enum(["combined", "api", "worker"]).default("combined"),
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(2).default(0),
     WEB_ORIGIN: webOrigin,
     DATABASE_URL: z
       .url()
@@ -22,8 +24,21 @@ const schema = z
         (v) => ["redis:", "rediss:"].includes(new URL(v).protocol),
         "Redis URL required",
       ),
-    RESEND_API_KEY: z.string().min(10).optional(),
-    EMAIL_FROM: z.email().optional(),
+    RESEND_API_KEY: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.string().min(10).optional(),
+    ),
+    EMAIL_FROM: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.email().optional(),
+    ),
+    GOOGLE_CLIENT_ID: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .regex(/^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/)
+        .optional(),
+    ),
     STORAGE_DIR: z.string().min(1).optional(),
     S3_ENDPOINT: z.url().optional(),
     S3_REGION: z.string().min(1).optional(),

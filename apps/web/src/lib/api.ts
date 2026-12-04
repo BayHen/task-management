@@ -160,6 +160,9 @@ async function authLock<T>(operation: () => Promise<T>): Promise<T> {
 const publicAuth = new Set([
   "/auth/login",
   "/auth/register",
+  "/auth/google",
+  "/auth/google/config",
+  "/auth/google/challenge",
   "/auth/refresh",
   "/auth/logout",
 ]);
@@ -297,7 +300,7 @@ export async function apiDownload(path: string, retry = true): Promise<Blob> {
   return blob;
 }
 export async function authenticate(
-  path: "/auth/login" | "/auth/register",
+  path: "/auth/login" | "/auth/register" | "/auth/google",
   body: unknown,
 ) {
   ensureCoordination();

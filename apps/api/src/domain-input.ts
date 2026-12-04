@@ -67,7 +67,7 @@ export const projectQuery = pageQuery
   .extend({
     status: projectStatus.optional(),
     priority: priority.optional(),
-    archived: z.enum(["true", "false"]).default("false"),
+    archived: z.enum(["true", "false", "all"]).default("false"),
   })
   .strict();
 export const milestoneCreate = z
@@ -288,11 +288,11 @@ export const taskViewPreferenceInput = z
   .object({ settings: personalTaskSettings, activeViewId: uuid.nullable() })
   .strict();
 export const taskTransitions: Record<string, readonly string[]> = {
-  TODO: ["IN_PROGRESS", "BLOCKED"],
-  IN_PROGRESS: ["TODO", "IN_REVIEW", "BLOCKED"],
-  IN_REVIEW: ["IN_PROGRESS", "DONE"],
-  BLOCKED: ["TODO", "IN_PROGRESS"],
-  DONE: ["IN_PROGRESS"],
+  TODO: ["IN_PROGRESS", "IN_REVIEW", "BLOCKED", "DONE"],
+  IN_PROGRESS: ["TODO", "IN_REVIEW", "BLOCKED", "DONE"],
+  IN_REVIEW: ["TODO", "IN_PROGRESS", "BLOCKED", "DONE"],
+  BLOCKED: ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE"],
+  DONE: ["TODO", "IN_PROGRESS", "IN_REVIEW", "BLOCKED"],
 };
 export const taskTransition = z
   .object({

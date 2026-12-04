@@ -1,7 +1,14 @@
 "use client";
-import { DragDropProvider, useDraggable, useDroppable } from "@dnd-kit/react";
+import {
+  DragDropProvider,
+  KeyboardSensor,
+  PointerSensor,
+  useDraggable,
+  useDroppable,
+} from "@dnd-kit/react";
 import { GripVertical } from "lucide-react";
-import { ReactNode } from "react";
+import { AvatarGroup, PriorityIndicator } from "./ui/patterns";
+import { ReactNode, useRef } from "react";
 import { CoreText, message } from "@/lib/core-dictionary";
 import {
   TaskSummary,
@@ -30,10 +37,13 @@ function Card({
     ref: dragRef,
     handleRef,
     isDragging,
-  } = useDraggable({ id: task.id, disabled: locked || !task.canEdit });
+  } = useDraggable({
+    id: task.id,
+    disabled: locked || !task.canEdit,
+  });
   const { ref: dropRef, isDropTarget } = useDroppable({
     id: "card:" + task.id,
-    disabled: locked,
+    disabled: locked || isDragging,
   });
   return (
     <li ref={dropRef} data-over={isDropTarget}>
@@ -42,7 +52,10 @@ function Card({
           <button
             type="button"
             id={`kanban-task-${task.id}`}
-            onClick={(event) => onOpen(task.id, event.currentTarget)}
+            title={task.title}
+            onClick={(event) => {
+              if (!isDragging) onOpen(task.id, event.currentTarget);
+            }}
           >
             {task.title}
           </button>
@@ -59,7 +72,10 @@ function Card({
           )}
         </div>
         <div className="kanban-card-meta">
-          <span>{t[task.priority as keyof CoreText] ?? task.priority}</span>
+          <PriorityIndicator
+            priority={task.priority}
+            label={t[task.priority as keyof CoreText] ?? task.priority}
+          />
           {task.dueAt && (
             <span className={task.overdue ? "task-overdue" : ""}>
               {displayDate(task.dueAt, locale)}
@@ -81,11 +97,9 @@ function Card({
           </div>
         )}
         {task.assignees.length > 0 && (
-          <small className="core-caption">
-            {task.assignees
-              .map((a) => a.member.membership.user.name)
-              .join(", ")}
-          </small>
+          <AvatarGroup
+            names={task.assignees.map((a) => a.member.membership.user.name)}
+          />
         )}
         {actions}
       </article>
@@ -158,8 +172,28 @@ export function KanbanBoard({
     anchor?: TaskSummary,
   ) => void;
 }) {
+  const dragged = useRef(false);
   return (
     <DragDropProvider
+      onDragStart={() => {
+        dragged.current = true;
+      }}
+      sensors={[
+        PointerSensor.configure({
+          activatorElements: (source) => [source.element],
+          preventActivation: (event, source) => {
+            if (
+              event.target instanceof Element &&
+              event.target.closest(".kanban-card-title")
+            )
+              return false;
+            return (
+              PointerSensor.defaults.preventActivation?.(event, source) ?? false
+            );
+          },
+        }),
+        KeyboardSensor,
+      ]}
       onDragEnd={(event) => {
         if (locked || event.canceled) return;
         const { source, target } = event.operation;
@@ -179,6 +213,16 @@ export function KanbanBoard({
     >
       <div
         className="kanban-board"
+        onPointerDownCapture={() => {
+          dragged.current = false;
+        }}
+        onClickCapture={(event) => {
+          if (dragged.current && event.detail > 0) {
+            event.preventDefault();
+            event.stopPropagation();
+            dragged.current = false;
+          }
+        }}
         tabIndex={0}
         role="region"
         aria-label={t.kanban}

@@ -1,11 +1,33 @@
-name: Foundation validation
-on: [push, pull_request]
+name: Release validation
+on: [push, pull_request, workflow_call]
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
+  documentation-format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:docs
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     services:
+      redis:
+        image: redis:7-alpine
+        ports: [6379:6379]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
       postgres:
         image: postgres:17-alpine
         env:
@@ -33,6 +55,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:generate
       - run: pnpm db:migrate
-      - run: pnpm format:check
+      - run: pnpm format:source
       - run: pnpm validate
       - run: pnpm test:integration
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:browser
+        env:
+          PHASE4_DATABASE_URL: postgresql://taskflow:ci_only_password@localhost:5432/taskflow_test?schema=public
+          BROWSER_REDIS_URL: redis://localhost:6379/14
+      - run: pnpm --filter @taskflow/api exec prisma validate
+      - run: pnpm --filter @taskflow/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
+      - run: pnpm test:containers
+      - name: Audit dependencies (high/critical gate; assessed moderate uuid advisory remains visible)
+        run: pnpm audit --prod --audit-level high --json

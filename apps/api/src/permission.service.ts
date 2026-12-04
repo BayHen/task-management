@@ -8,6 +8,17 @@ import { Prisma, WorkspaceRole } from "@prisma/client";
 export type Transaction = Prisma.TransactionClient;
 @Injectable()
 export class PermissionService {
+  projectVisibilitySql(workspaceId: string, userId: string) {
+    // Resolve current membership in the same statement as the protected aggregates.
+    return Prisma.sql`p."workspaceId" = ${workspaceId}::uuid AND EXISTS (
+      SELECT 1 FROM "Membership" m
+      WHERE m."workspaceId" = p."workspaceId" AND m."userId" = ${userId}::uuid
+      AND (m.role IN ('OWNER', 'MANAGER') OR p.visibility = 'WORKSPACE' OR EXISTS (
+        SELECT 1 FROM "ProjectMember" pm WHERE pm."projectId" = p.id
+        AND pm."workspaceId" = p."workspaceId" AND pm."userId" = m."userId"
+      ))
+    )`;
+  }
   async workspace(tx: Transaction, workspaceId: string, userId: string) {
     const membership = await tx.membership.findUnique({
       where: { userId_workspaceId: { userId, workspaceId } },

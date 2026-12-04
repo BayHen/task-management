@@ -1,0 +1,147 @@
+name: ${TASKFLOW_PROJECT:-taskflow-production}
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+services:
+  postgres:
+    logging: *logging
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: taskflow
+      POSTGRES_DB: taskflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U taskflow -d taskflow]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 512m
+    networks: [backend]
+  redis:
+    logging: *logging
+    image: redis:7-alpine
+    command:
+      [
+        redis-server,
+        --appendonly,
+        "yes",
+        --maxmemory,
+        128mb,
+        --maxmemory-policy,
+        noeviction,
+      ]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 256m
+    networks: [backend]
+  migrate:
+    logging: *logging
+    image: ${TASKFLOW_IMAGE_PREFIX:-taskflow}-migrate:${TASKFLOW_IMAGE_TAG:-local}
+    build: { context: ., target: migrate }
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set an encoded PostgreSQL DATABASE_URL}
+    depends_on: { postgres: { condition: service_healthy } }
+    networks: [backend]
+    mem_limit: 512m
+  api:
+    logging: *logging
+    image: ${TASKFLOW_IMAGE_PREFIX:-taskflow}-api:${TASKFLOW_IMAGE_TAG:-local}
+    build: { context: ., target: api }
+    init: true
+    environment: &api-environment
+      NODE_ENV: production
+      SERVICE_ROLE: api
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      REDIS_URL: redis://redis:6379
+      WEB_ORIGIN: ${WEB_ORIGIN:?Set HTTPS WEB_ORIGIN}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID-}
+      RESEND_API_KEY: ${RESEND_API_KEY-}
+      EMAIL_FROM: ${EMAIL_FROM-}
+    volumes: [attachments:/data/uploads]
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    depends_on:
+      {
+        migrate: { condition: service_completed_successfully },
+        redis: { condition: service_healthy },
+      }
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 768m
+    networks: [backend, outbound]
+  worker:
+    logging: *logging
+    image: ${TASKFLOW_IMAGE_PREFIX:-taskflow}-api:${TASKFLOW_IMAGE_TAG:-local}
+    init: true
+    environment:
+      <<: *api-environment
+      SERVICE_ROLE: worker
+    volumes: [attachments:/data/uploads]
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 512m
+    networks: [backend, outbound]
+  web:
+    logging: *logging
+    image: ${TASKFLOW_IMAGE_PREFIX:-taskflow}-web:${TASKFLOW_IMAGE_TAG:-local}
+    build: { context: ., target: web, args: { NEXT_PUBLIC_API_URL: /api } }
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp, /app/apps/web/.next/cache]
+    depends_on: { api: { condition: service_healthy } }
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 512m
+    networks: [backend]
+  proxy:
+    logging: *logging
+    image: nginx:stable-alpine
+    user: "101:101"
+    ports: ["127.0.0.1:${TASKFLOW_PORT:-8080}:8080"]
+    volumes: [./nginx.conf:/etc/nginx/nginx.conf:ro]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      web: { condition: service_healthy }
+      worker: { condition: service_healthy }
+    healthcheck:
+      test:
+        [
+          CMD-SHELL,
+          wget -q -O - http://127.0.0.1:8080/api/health/ready || exit 1,
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    mem_limit: 128m
+    networks: [backend, outbound]
+volumes:
+  postgres_data:
+  redis_data:
+  attachments:
+networks:
+  backend: { internal: true }
+  outbound: {}

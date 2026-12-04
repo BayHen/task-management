@@ -131,6 +131,7 @@ export function attachRealtime(app: INestApplication, env: Env) {
           projectId: true,
           entityType: true,
           entityId: true,
+          changes: true,
           action: true,
           createdAt: true,
         },
@@ -161,6 +162,12 @@ export function attachRealtime(app: INestApplication, env: Env) {
             }))
           )
             continue;
+          const workflowStatusIds =
+            event.changes &&
+            typeof event.changes === "object" &&
+            !Array.isArray(event.changes)
+              ? event.changes.workflowStatusId
+              : undefined;
           socket.emit("change", {
             id: event.id,
             workspaceId: event.workspaceId,
@@ -168,6 +175,14 @@ export function attachRealtime(app: INestApplication, env: Env) {
             entityType: event.entityType,
             entityId: event.entityId,
             action: event.action,
+            ...(event.action === "task.status_changed" &&
+            Array.isArray(workflowStatusIds) &&
+            workflowStatusIds.length === 2 &&
+            workflowStatusIds.every(
+              (id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id),
+            )
+              ? { workflowStatusIds }
+              : {}),
           });
         }
       }

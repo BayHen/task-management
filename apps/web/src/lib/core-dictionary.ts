@@ -1,5 +1,6 @@
 export const coreDictionary = {
   en: {
+    reports: "Reports",
     recurrence: "Repeats",
     recurrenceSet: "Set schedule",
     recurrenceDaily: "day",
@@ -298,6 +299,7 @@ export const coreDictionary = {
     signIn: "Sign in",
     pendingLogout: "Sign-out could not be confirmed. Retry to finish securely.",
     sessionUnavailable: "Your session could not be checked. Try again.",
+    rateLimited: "Too many requests. Wait a moment before trying again.",
     confirm: "Confirm",
     readOnly: "Read-only",
     versionConflict:
@@ -307,6 +309,7 @@ export const coreDictionary = {
     allProjects: "All projects",
   },
   vi: {
+    reports: "Báo cáo",
     recurrence: "Lặp lại",
     recurrenceSet: "Đặt lịch lặp",
     recurrenceDaily: "ngày",
@@ -605,6 +608,7 @@ export const coreDictionary = {
     pendingLogout:
       "Chưa xác nhận được đăng xuất. Hãy thử lại để hoàn tất an toàn.",
     sessionUnavailable: "Chưa kiểm tra được phiên đăng nhập. Vui lòng thử lại.",
+    rateLimited: "Có quá nhiều yêu cầu. Vui lòng chờ một chút rồi thử lại.",
     confirm: "Xác nhận",
     readOnly: "Chỉ đọc",
     versionConflict:
@@ -628,5 +632,7 @@ export function message(t: CoreText, error: unknown) {
         ? t.invalid
         : status === 409
           ? t.conflict
-          : t.error;
+          : status === 429
+            ? t.rateLimited
+            : t.error;
 }

@@ -2,12 +2,15 @@ import { defaultTaskStatuses } from "./task-workflow";
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
+  Inject,
   NotFoundException,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { PrismaService } from "./prisma.service";
+import { AttachmentService } from "./attachment.service";
 import { PermissionService, Transaction } from "./permission.service";
 import {
   input,
@@ -37,6 +40,8 @@ export class ProjectService {
   constructor(
     private readonly db: PrismaService,
     private readonly policy: PermissionService,
+    @Inject(AttachmentService)
+    private readonly attachments: Pick<AttachmentService, "reconcile">,
   ) {}
   private audit(
     tx: Transaction,
@@ -73,7 +78,9 @@ export class ProjectService {
       const m = await this.policy.workspace(tx, wid, uid);
       const where: Prisma.ProjectWhereInput = {
         ...this.policy.projectWhere(wid, uid, m.role),
-        archivedAt: q.archived === "true" ? { not: null } : null,
+        ...(q.archived === "all"
+          ? {}
+          : { archivedAt: q.archived === "true" ? { not: null } : null }),
         ...(q.status ? { status: q.status } : {}),
         ...(q.priority ? { priority: q.priority } : {}),
         ...(q.search
@@ -134,28 +141,38 @@ export class ProjectService {
         pid,
         uid,
       );
-      const [members, milestones, total, completed] = await Promise.all([
-        tx.projectMember.findMany({
-          where: { workspaceId: wid, projectId: pid },
-          select: memberSelect,
-          orderBy: { userId: "asc" },
-        }),
-        tx.milestone.findMany({
-          where: { workspaceId: wid, projectId: pid },
-          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        }),
-        tx.task.count({
-          where: { workspaceId: wid, projectId: pid, deletedAt: null },
-        }),
-        tx.task.count({
-          where: {
-            workspaceId: wid,
-            projectId: pid,
-            deletedAt: null,
-            completedAt: { not: null },
-          },
-        }),
-      ]);
+      const [members, milestones, total, completed, creation] =
+        await Promise.all([
+          tx.projectMember.findMany({
+            where: { workspaceId: wid, projectId: pid },
+            select: memberSelect,
+            orderBy: { userId: "asc" },
+          }),
+          tx.milestone.findMany({
+            where: { workspaceId: wid, projectId: pid },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          }),
+          tx.task.count({
+            where: { workspaceId: wid, projectId: pid, deletedAt: null },
+          }),
+          tx.task.count({
+            where: {
+              workspaceId: wid,
+              projectId: pid,
+              deletedAt: null,
+              completedAt: { not: null },
+            },
+          }),
+          tx.auditLog.findFirst({
+            where: {
+              workspaceId: wid,
+              projectId: pid,
+              action: "project.created",
+            },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            select: { actorId: true },
+          }),
+        ]);
       return {
         ...project,
         members,
@@ -170,6 +187,7 @@ export class ProjectService {
             project.ownerId === uid),
         canTransfer:
           membership.role === "OWNER" || membership.role === "MANAGER",
+        canDelete: membership.role !== "VIEWER" && creation?.actorId === uid,
       };
     }, options);
   }
@@ -218,6 +236,63 @@ export class ProjectService {
       await this.audit(tx, wid, pid, uid, "project.updated");
       return result;
     }, options);
+  }
+  async purge(wid: string, pid: string, uid: string, body: unknown) {
+    const data = input(
+      z.object({ version, name: z.string().min(1).max(120) }).strict(),
+      body,
+    );
+    await this.db.$transaction(async (tx) => {
+      await this.policy.lockProject(tx, wid, pid);
+      const { project, membership } = await this.policy.project(
+        tx,
+        wid,
+        pid,
+        uid,
+        false,
+        true,
+      );
+      const creation = await tx.auditLog.findFirst({
+        where: { workspaceId: wid, projectId: pid, action: "project.created" },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { actorId: true },
+      });
+      if (membership.role === "VIEWER" || creation?.actorId !== uid)
+        throw new ForbiddenException();
+      this.checkVersion(project.version, data.version);
+      if (data.name !== project.name)
+        throw new BadRequestException("Project name does not match");
+      const files = await tx.taskAttachment.findMany({
+        where: { workspaceId: wid, projectId: pid },
+        select: { storageKey: true },
+      });
+      if (files.length)
+        await tx.storageCleanup.createMany({
+          data: files.map(({ storageKey }) => ({
+            storageKey,
+            workspaceId: wid,
+          })),
+          skipDuplicates: true,
+        });
+      await tx.notification.deleteMany({
+        where: { workspaceId: wid, projectId: pid },
+      });
+      await tx.notificationOutbox.deleteMany({
+        where: { workspaceId: wid, projectId: pid },
+      });
+      await tx.project.delete({ where: { id: pid, workspaceId: wid } });
+      await tx.auditLog.create({
+        data: {
+          workspaceId: wid,
+          actorId: uid,
+          action: "project.deleted",
+          entityType: "project",
+          entityId: pid,
+        },
+      });
+    }, options);
+    void this.attachments.reconcile();
+    return { ok: true };
   }
   archive(
     wid: string,

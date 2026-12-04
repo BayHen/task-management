@@ -57,6 +57,14 @@ export class ProjectController {
   ) {
     return this.service.archive(w, p, r.user.id, b);
   }
+  @Post(":pid/purge") purge(
+    @Req() r: AuthRequest,
+    @Param("wid", new ParseUUIDPipe()) w: string,
+    @Param("pid", new ParseUUIDPipe()) p: string,
+    @Body() b: unknown,
+  ) {
+    return this.service.purge(w, p, r.user.id, b);
+  }
   @Post(":pid/archive") archive(
     @Req() r: AuthRequest,
     @Param("wid", new ParseUUIDPipe()) w: string,

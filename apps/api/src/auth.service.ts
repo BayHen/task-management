@@ -33,7 +33,10 @@ export class AuthService {
     );
     return { accessToken, refreshToken };
   }
-  private async createSession(userId: string, expectedPasswordHash: string) {
+  private async createSession(
+    userId: string,
+    expectedPasswordHash: string | null,
+  ) {
     const refreshToken = newToken();
     const session = await this.db.$transaction(
       async (tx) => {
@@ -107,6 +110,75 @@ export class AuthService {
     if (!user || !valid)
       throw new UnauthorizedException("Invalid email or password");
     return this.createSession(user.id, user.passwordHash);
+  }
+  async googleSession(
+    token: string,
+    nonce: string,
+    identity: { sub: string; email: string; name: string },
+  ) {
+    const refreshToken = newToken();
+    try {
+      const session = await this.db.$transaction(
+        async (tx) => {
+          const claimed = await tx.googleLoginChallenge.deleteMany({
+            where: {
+              tokenHash: hashToken(token),
+              expiresAt: { gt: new Date() },
+            },
+          });
+          if (nonce !== token || claimed.count !== 1)
+            throw new UnauthorizedException("Invalid Google login challenge");
+          let user = await tx.user.findUnique({
+            where: { googleSubject: identity.sub },
+          });
+          if (!user) {
+            // Email equality alone must never link a Google identity to an existing account.
+            if (await tx.user.findUnique({ where: { email: identity.email } }))
+              throw new ConflictException(
+                "Use password login for this account",
+              );
+            user = await tx.user.create({
+              data: {
+                email: identity.email,
+                name: identity.name,
+                googleSubject: identity.sub,
+              },
+            });
+            const workspace = await tx.workspace.create({
+              data: {
+                name: `${identity.name}'s workspace`.slice(0, 80),
+                memberships: { create: { userId: user.id, role: "OWNER" } },
+              },
+            });
+            await tx.auditLog.create({
+              data: {
+                workspaceId: workspace.id,
+                actorId: user.id,
+                action: "workspace.created",
+              },
+            });
+          }
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id}::uuid FOR UPDATE`;
+          return tx.session.create({
+            data: {
+              userId: user.id,
+              familyId: randomUUID(),
+              refreshHash: hashToken(refreshToken),
+              expiresAt: new Date(Date.now() + 7 * 86400000),
+            },
+          });
+        },
+        { maxWait: 10000, timeout: 10000 },
+      );
+      return this.issue(session, refreshToken);
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002"
+      )
+        throw new ConflictException("Unable to sign in with these details");
+      throw error;
+    }
   }
   async refresh(token: string) {
     const result = await this.db.$transaction(

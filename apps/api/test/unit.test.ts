@@ -288,16 +288,14 @@ describe("canonical task request policy", () => {
       taskOrder.safeParse({ version: 1, beforeId: id, afterId: id }).success,
     ).toBe(false);
   });
-  it("enforces review before completion and permits explicit reopen", async () => {
-    const { transition, taskTransitions } = await import("../src/domain-input");
-    expect(() => transition(taskTransitions, "TODO", "DONE")).toThrow();
-    expect(() =>
-      transition(taskTransitions, "IN_REVIEW", "DONE"),
-    ).not.toThrow();
-    expect(() => transition(taskTransitions, "DONE", "TODO")).toThrow();
-    expect(() =>
-      transition(taskTransitions, "DONE", "IN_PROGRESS"),
-    ).not.toThrow();
+  it("permits moving between every valid task status", async () => {
+    const { transition, taskTransitions, taskStatus } = await import(
+      "../src/domain-input"
+    );
+    for (const from of taskStatus.options)
+      for (const to of taskStatus.options)
+        expect(() => transition(taskTransitions, from, to)).not.toThrow();
+    expect(() => transition(taskTransitions, "DONE", "INVALID")).toThrow();
   });
 });
 

@@ -14,8 +14,12 @@ type Activity = {
   createdAt: string;
   changes: unknown;
 };
-const labels: Record<string, Record<string, string>> = {
+export const activityLabels: Record<string, Record<string, string>> = {
   en: {
+    "project.created": "created a project",
+    "project.updated": "updated a project",
+    "project.archived": "archived a project",
+    "project.restored": "restored a project",
     "task.created": "created this task",
     "task.updated": "updated this task",
     "task.status_changed": "changed the status",
@@ -37,6 +41,10 @@ const labels: Record<string, Record<string, string>> = {
     "recurrence.generated": "created a recurring task",
   },
   vi: {
+    "project.created": "đã tạo dự án",
+    "project.updated": "đã cập nhật dự án",
+    "project.archived": "đã lưu trữ dự án",
+    "project.restored": "đã khôi phục dự án",
     "task.created": "đã tạo công việc",
     "task.updated": "đã cập nhật công việc",
     "task.status_changed": "đã đổi trạng thái",
@@ -74,7 +82,7 @@ export function TaskActivity({
     queryFn: () =>
       api<PageResult<Activity>>(`${base}/activity?page=${page}&pageSize=20`),
   });
-  const copy = locale.startsWith("vi") ? labels.vi : labels.en;
+  const copy = locale.startsWith("vi") ? activityLabels.vi : activityLabels.en;
   return (
     <section className="task-comments" aria-labelledby="task-activity-title">
       <div className="task-comments-heading">

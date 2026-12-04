@@ -29,7 +29,10 @@ export default defineConfig({
     {
       command: "pnpm --filter @taskflow/web dev --port 3100",
       url: "http://localhost:3100/login",
-      env: { NEXT_PUBLIC_API_URL: "http://localhost:4100/api" },
+      env: {
+        NEXT_PUBLIC_API_URL: "http://localhost:4100/api",
+        NEXT_BUILD_DIR: ".test-build/next",
+      },
       timeout: 60000,
     },
   ],

@@ -526,7 +526,7 @@ async function run() {
     );
     assert.equal(
       (await mutate(task.id, "/transition", { status: "DONE" }, member)).status,
-      400,
+      403,
     );
     await transition(task.id, "IN_REVIEW", {}, member);
     assert.equal(

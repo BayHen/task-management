@@ -1,5 +1,8 @@
 "use client";
 import { ProjectTaskSettings } from "./advanced-task";
+import { ProjectHeader, ProjectNavigation } from "./project-navigation";
+import { PriorityIndicator, StatusBadge } from "./ui/patterns";
+import { useSearchParams } from "next/navigation";
 import { FormEvent, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -264,8 +267,13 @@ function ProjectList({ wid, role, t }: ManagementContext) {
                 </div>
                 <p>{p.description}</p>
                 <div className="core-list-meta">
-                  <span className="core-badge">{label(t, p.status)}</span>
-                  <span>{label(t, p.priority)}</span>
+                  <StatusBadge status={p.status}>
+                    {label(t, p.status)}
+                  </StatusBadge>
+                  <PriorityIndicator
+                    priority={p.priority}
+                    label={label(t, p.priority)}
+                  />
                   <span>
                     <CalendarDays size={14} />
                     {displayDate(p.dueAt, locale)}
@@ -377,6 +385,7 @@ function ProjectContent({
   t,
 }: ManagementContext & { projectId: string }) {
   const client = useQueryClient();
+  const view = useSearchParams().get("view") ?? "list";
   const { locale } = usePreferences();
   const base = `/workspaces/${wid}/projects/${projectId}`;
   const project = useQuery({
@@ -449,7 +458,7 @@ function ProjectContent({
     else await run(base + "/milestones", fields);
   }
   return (
-    <>
+    <div className="project-workspace" data-view={view}>
       <Link className="core-back" href={`/workspaces/${wid}/projects`}>
         ← {t.allProjects}
       </Link>
@@ -459,30 +468,41 @@ function ProjectContent({
         </p>
       )}
       {notice && <p role="status">{notice}</p>}
-      <section className="project-detail-intro">
-        <div>
-          <span className="core-badge">{label(t, p.visibility)}</span>
-          <h2>{p.name}</h2>
-          <p>{p.description}</p>
-          <div className="core-list-meta">
-            <span>{label(t, p.status)}</span>
-            <span>{label(t, p.priority)}</span>
-            {p.archivedAt && <span>{t.archived}</span>}
+      <ProjectHeader
+        project={p}
+        actions={
+          <div className="core-actions">
+            {writable && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setError("");
+                  setEditing(p);
+                }}
+              >
+                {t.edit}
+              </Button>
+            )}
+            {p.canManage && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  setConfirm({
+                    text: p.archivedAt ? t.confirmRestore : t.confirmArchive,
+                    run: () =>
+                      run(base + (p.archivedAt ? "/restore" : "/archive"), {
+                        version: p.version,
+                      }),
+                  })
+                }
+              >
+                {p.archivedAt ? t.restore : t.archive}
+              </Button>
+            )}
           </div>
-        </div>
-        <div className="project-completion">
-          <strong>{p.progress}%</strong>
-          <span>
-            {t.progress} · {p.completedCount}/{p.taskCount}
-          </span>
-          <progress
-            className="core-progress"
-            max={100}
-            value={p.progress}
-            aria-label={t.progress}
-          />
-        </div>
-      </section>
+        }
+      />
       <div className="core-list-meta">
         <span>
           {t.startAt}: {displayDate(p.startAt, locale)}
@@ -496,38 +516,23 @@ function ProjectContent({
             .name ?? "—"}
         </span>
       </div>
-      <div className="core-actions">
-        {writable && (
-          <Button
-            onClick={() => {
-              setError("");
-              setEditing(p);
-            }}
-          >
-            {t.edit}
-          </Button>
-        )}
-        {p.canManage && (
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() =>
-              setConfirm({
-                text: p.archivedAt ? t.confirmRestore : t.confirmArchive,
-                run: () =>
-                  run(base + (p.archivedAt ? "/restore" : "/archive"), {
-                    version: p.version,
-                  }),
-              })
-            }
-          >
-            {p.archivedAt ? t.restore : t.archive}
-          </Button>
-        )}
+      <ProjectNavigation
+        wid={wid}
+        projectId={projectId}
+        canManage={p.canManage}
+      />
+      {view === "settings" && p.canManage && (
+        <ProjectTaskSettings wid={wid} projectId={projectId} t={t} />
+      )}
+      <div
+        className="project-task-panel"
+        hidden={view === "summary" || view === "settings"}
+      >
+        <ProjectTasks wid={wid} role={role} userId={userId} t={t} project={p} />
       </div>
-      <ProjectTaskSettings wid={wid} projectId={projectId} t={t} />
-      <ProjectTasks wid={wid} role={role} userId={userId} t={t} project={p} />
-      <section className="core-section">
+      <section
+        className={`core-section project-summary-section ${view === "summary" || view === "settings" ? "" : "project-section-hidden"}`}
+      >
         <div className="section-heading">
           <h2>{t.milestones}</h2>
           {writable && (
@@ -590,7 +595,9 @@ function ProjectContent({
           ))
         )}
       </section>
-      <section className="core-section">
+      <section
+        className={`core-section project-summary-section ${view === "summary" || view === "settings" ? "" : "project-section-hidden"}`}
+      >
         <div className="section-heading">
           <h2>{t.members}</h2>
           {writable && (
@@ -772,6 +779,6 @@ function ProjectContent({
           </Button>
         </CoreDialog>
       )}
-    </>
+    </div>
   );
 }

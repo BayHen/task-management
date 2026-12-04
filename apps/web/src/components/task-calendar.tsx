@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { CoreText, message } from "@/lib/core-dictionary";
 import { PageResult, TaskSummary } from "@/lib/core-types";
 import { Button } from "./ui/button";
+import { enterpriseText } from "@/lib/enterprise-text";
 
 const zone = "Asia/Ho_Chi_Minh";
 const keyFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: zone });
@@ -184,7 +185,10 @@ export function TaskCalendar({
                     )}
                   </header>
                   <ul>
-                    {items.map((task) => (
+                    {(view === "day"
+                      ? items
+                      : items.slice(0, view === "month" ? 3 : 10)
+                    ).map((task) => (
                       <li key={task.id}>
                         <button
                           type="button"
@@ -198,6 +202,23 @@ export function TaskCalendar({
                       </li>
                     ))}
                   </ul>
+                  {view !== "day" &&
+                    items.length > (view === "month" ? 3 : 10) && (
+                      <button
+                        type="button"
+                        className="calendar-more"
+                        onClick={() => {
+                          setDate(key);
+                          setView("day");
+                        }}
+                      >
+                        +{items.length - (view === "month" ? 3 : 10)}{" "}
+                        {
+                          enterpriseText[locale.startsWith("vi") ? "vi" : "en"]
+                            .moreTasks
+                        }
+                      </button>
+                    )}
                 </section>
               );
             })}

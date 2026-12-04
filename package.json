@@ -11,13 +11,16 @@
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",
     "test": "turbo test",
-    "test:browser": "tsc -p tests/browser/tsconfig.json && eslint playwright.config.ts tests/browser && playwright test",
+    "test:browser": "tsc -p tests/browser/tsconfig.json && eslint playwright.config.ts tests/browser && node tests/browser/run.mjs",
+    "test:containers": "node tests/production-smoke.mjs",
     "validate": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
     "db:generate": "pnpm --filter @taskflow/api db:generate",
     "db:migrate": "pnpm --filter @taskflow/api db:migrate",
     "test:integration": "pnpm --filter @taskflow/api test:integration",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "format:source": "prettier --check . \"!**/*.md\"",
+    "format:docs": "prettier --check \"**/*.md\""
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

@@ -33,6 +33,7 @@ export type Project = {
   milestones: Milestone[];
   canManage: boolean;
   canTransfer: boolean;
+  canDelete: boolean;
 };
 export type PageResult<T> = {
   items: T[];
@@ -194,11 +195,11 @@ export const taskStatuses = [
   "DONE",
 ];
 export const taskTransitions: Record<string, string[]> = {
-  TODO: ["IN_PROGRESS", "BLOCKED"],
-  IN_PROGRESS: ["TODO", "IN_REVIEW", "BLOCKED"],
-  IN_REVIEW: ["IN_PROGRESS", "DONE"],
-  BLOCKED: ["TODO", "IN_PROGRESS"],
-  DONE: ["IN_PROGRESS"],
+  TODO: ["IN_PROGRESS", "IN_REVIEW", "BLOCKED", "DONE"],
+  IN_PROGRESS: ["TODO", "IN_REVIEW", "BLOCKED", "DONE"],
+  IN_REVIEW: ["TODO", "IN_PROGRESS", "BLOCKED", "DONE"],
+  BLOCKED: ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE"],
+  DONE: ["TODO", "IN_PROGRESS", "IN_REVIEW", "BLOCKED"],
 };
 
 export type WorkflowStatus = {

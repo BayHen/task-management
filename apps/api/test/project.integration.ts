@@ -1,5 +1,7 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
+import { AttachmentService } from "../src/attachment.service";
+import { PrivateStorageService } from "../src/private-storage.service";
 import { randomUUID } from "node:crypto";
 import { config } from "dotenv";
 import { createApp } from "../src/app";
@@ -579,6 +581,189 @@ async function run() {
     assert.equal(
       await db.task.count({ where: { projectId: p.id, workspaceId: wid } }),
       3,
+    );
+    const deletionResponse = await req(projects, manager.token, {
+      name: "Creator-owned deletion",
+      ownerId: owner.user.id,
+    });
+    assert.equal(deletionResponse.status, 201);
+    const deletionProject = (await deletionResponse.json()) as Project;
+    const deletionPath = `${projects}/${deletionProject.id}`;
+    const deletionBody = {
+      version: deletionProject.version,
+      name: "Creator-owned deletion",
+    };
+    assert.equal(
+      (await req(deletionPath + "/purge", member.token, deletionBody)).status,
+      404,
+    );
+    await db.membership.create({
+      data: { workspaceId: wid, userId: member.user.id, role: "MEMBER" },
+    });
+    assert.equal(
+      (await req(deletionPath + "/purge", owner.token, deletionBody)).status,
+      403,
+    );
+    assert.equal(
+      (await req(deletionPath + "/purge", member.token, deletionBody)).status,
+      403,
+    );
+    assert.equal(
+      (await req(deletionPath + "/purge", viewer.token, deletionBody)).status,
+      403,
+    );
+    assert.equal(
+      (await req(deletionPath + "/purge", outsider.token, deletionBody)).status,
+      404,
+    );
+    assert.equal(
+      (
+        await req(
+          `/workspaces/${workspaces[4]}/projects/${deletionProject.id}/purge`,
+          outsider.token,
+          deletionBody,
+        )
+      ).status,
+      404,
+    );
+    assert.equal(
+      (
+        await req(deletionPath + "/purge", manager.token, {
+          ...deletionBody,
+          name: "Wrong project",
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await req(deletionPath + "/purge", manager.token, {
+          ...deletionBody,
+          version: 999,
+        })
+      ).status,
+      409,
+    );
+    assert.equal(
+      (
+        (await (await req(deletionPath, owner.token)).json()) as {
+          canDelete: boolean;
+        }
+      ).canDelete,
+      false,
+    );
+    assert.equal(
+      (
+        (await (await req(deletionPath, manager.token)).json()) as {
+          canDelete: boolean;
+        }
+      ).canDelete,
+      true,
+    );
+    const workflow = await db.projectTaskStatus.findFirstOrThrow({
+      where: {
+        workspaceId: wid,
+        projectId: deletionProject.id,
+        category: "TODO",
+        isDefault: true,
+      },
+    });
+    const deletionTask = await db.task.create({
+      data: {
+        workspaceId: wid,
+        projectId: deletionProject.id,
+        title: "Delete children",
+        workflowStatusId: workflow.id,
+      },
+    });
+    const storage = app.get(PrivateStorageService);
+    const storageKey = storage.newKey();
+    await storage.put(
+      storageKey,
+      Buffer.from("Project attachment"),
+      "text/plain",
+    );
+    await db.taskAttachment.create({
+      data: {
+        workspaceId: wid,
+        projectId: deletionProject.id,
+        taskId: deletionTask.id,
+        uploaderId: manager.user.id,
+        storageKey,
+        fileName: "project.txt",
+        mimeType: "text/plain",
+        size: 18,
+        sha256: "0".repeat(64),
+        status: "READY",
+      },
+    });
+    const remove = storage.remove.bind(storage);
+    storage.remove = async () => {
+      throw new Error("Synthetic storage outage");
+    };
+    try {
+      assert.equal(
+        (await req(deletionPath + "/purge", manager.token, deletionBody))
+          .status,
+        201,
+      );
+      assert.equal(
+        await db.project.count({ where: { id: deletionProject.id } }),
+        0,
+      );
+      assert.equal(await db.task.count({ where: { id: deletionTask.id } }), 0);
+      assert.equal(await db.taskAttachment.count({ where: { storageKey } }), 0);
+      assert.equal(
+        await db.storageCleanup.count({
+          where: { workspaceId: wid, storageKey },
+        }),
+        1,
+      );
+    } finally {
+      storage.remove = remove;
+    }
+    await app.get(AttachmentService).reconcile();
+    assert.equal(await db.storageCleanup.count({ where: { storageKey } }), 0);
+    await assert.rejects(() => storage.get(storageKey));
+    assert.equal(
+      (await req(deletionPath + "/purge", manager.token, deletionBody)).status,
+      404,
+    );
+    assert.equal(
+      (
+        await req(path + "/purge", owner.token, {
+          version: p.version,
+          name: (await db.project.findUniqueOrThrow({ where: { id: p.id } }))
+            .name,
+        })
+      ).status,
+      201,
+    );
+    assert.equal(
+      await db.task.count({ where: { workspaceId: wid, projectId: p.id } }),
+      0,
+    );
+    let limited = false;
+    for (let attempt = 0; attempt < 301; attempt++) {
+      const response = await req(projects, owner.token);
+      if (response.status === 429) {
+        limited = true;
+        break;
+      }
+      assert.equal(response.status, 200);
+    }
+    assert.equal(
+      limited,
+      true,
+      "Workspace reads must retain the 300-request account budget",
+    );
+    assert.equal(
+      (await req(projects, manager.token)).status,
+      200,
+      "Another account on the same IP must have its own workspace budget",
+    );
+    console.log(
+      "PASS: creator-only permanent project deletion, assigned-owner/member/viewer denial, tenant isolation, exact name/version, replay denial, cascading tasks and attachments, durable storage outage cleanup",
     );
     console.log(
       "PASS: project CRUD/archive/restore preserves tasks, private visibility across list/detail/dashboard/audit, project owner/member policy and protection, milestones CRUD/version/parent scope, status/date validation, concurrent optimistic edits, bounded stable search/filter/pagination, cross-workspace API and composite FK denials",

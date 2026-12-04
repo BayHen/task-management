@@ -133,8 +133,52 @@ async function run() {
       { title: "Realtime task" },
     );
     assert.equal(taskResponse.status, 201);
-    const task = (await taskResponse.json()) as { id: string };
+    const task = (await taskResponse.json()) as {
+      id: string;
+      version: number;
+      workflowStatusId: string;
+    };
     assert.equal((await event).entityId, task.id);
+    const moved = new Promise<{
+      entityId: string;
+      action: string;
+      workflowStatusIds: string[];
+    }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        ownerSocket.off("change", changed);
+        reject(new Error("Missing scoped transition event"));
+      }, 6000);
+      function changed(value: {
+        entityId: string;
+        action: string;
+        workflowStatusIds: string[];
+      }) {
+        if (
+          value.entityId !== task.id ||
+          value.action !== "task.status_changed"
+        )
+          return;
+        clearTimeout(timer);
+        ownerSocket.off("change", changed);
+        resolve(value);
+      }
+      ownerSocket.on("change", changed);
+    });
+    const transitionResponse = await request(
+      `/workspaces/${wid}/projects/${project.id}/tasks/${task.id}/transition`,
+      owner.token,
+      { version: task.version, status: "IN_PROGRESS" },
+    );
+    assert.equal(transitionResponse.status, 201);
+    const transitioned = (await transitionResponse.json()) as {
+      workflowStatusId: string;
+    };
+    const movedEvent = await moved;
+    assert.deepEqual(movedEvent.workflowStatusIds, [
+      task.workflowStatusId,
+      transitioned.workflowStatusId,
+    ]);
+    assert.equal("changes" in movedEvent, false);
     await new Promise((resolve) => setTimeout(resolve, 2500));
     assert.equal(
       leaked,

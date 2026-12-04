@@ -1,0 +1,47 @@
+name: Prepare release candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-candidate
+  cancel-in-progress: false
+jobs:
+  validate:
+    uses: ./.github/workflows/ci.yml
+  containers:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release-candidate
+    strategy:
+      matrix:
+        target: [api, web, migrate]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: false
+          tags: taskflow-${{ matrix.target }}:${{ github.sha }}
+          outputs: type=docker,dest=/tmp/taskflow-${{ matrix.target }}.tar
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+      - name: Record immutable image identifiers and artifact checksum
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.imageid }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          printf '%s\n' "$IMAGE_ID" "$IMAGE_DIGEST" > /tmp/taskflow-${{ matrix.target }}.image-id
+          sha256sum /tmp/taskflow-${{ matrix.target }}.tar > /tmp/taskflow-${{ matrix.target }}.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: taskflow-${{ matrix.target }}-${{ github.sha }}
+          path: |
+            /tmp/taskflow-${{ matrix.target }}.tar
+            /tmp/taskflow-${{ matrix.target }}.sha256
+            /tmp/taskflow-${{ matrix.target }}.image-id
+          retention-days: 7

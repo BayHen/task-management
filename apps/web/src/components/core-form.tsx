@@ -1,5 +1,11 @@
 "use client";
-import { ReactNode, useEffect, useRef } from "react";
+import {
+  ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ComponentPropsWithoutRef,
+} from "react";
 import { Button } from "./ui/button";
 import { CoreText } from "@/lib/core-dictionary";
 export function CoreDialog({
@@ -17,7 +23,13 @@ export function CoreDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    dialog.current?.showModal();
+    const node = dialog.current;
+    const opener = document.activeElement;
+    node?.showModal();
+    return () => {
+      if (node?.open) node.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
   }, []);
   return (
     <dialog
@@ -36,6 +48,36 @@ export function CoreDialog({
     </dialog>
   );
 }
+function GrowingTextarea(props: ComponentPropsWithoutRef<"textarea">) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  function resize(node: HTMLTextAreaElement) {
+    node.style.height = "auto";
+    node.style.height = `${node.scrollHeight + node.offsetHeight - node.clientHeight}px`;
+  }
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    resize(node);
+    let width = node.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (node.clientWidth !== width) {
+        width = node.clientWidth;
+        resize(node);
+      }
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [props.value, props.defaultValue]);
+  return (
+    <textarea
+      {...props}
+      ref={ref}
+      className="growing-textarea"
+      onInput={(event) => resize(event.currentTarget)}
+    />
+  );
+}
+
 export function Field({
   label,
   name,
@@ -60,7 +102,7 @@ export function Field({
       <span>{label}</span>
       {children ??
         (type === "textarea" ? (
-          <textarea
+          <GrowingTextarea
             name={name}
             defaultValue={value}
             maxLength={maxLength}
