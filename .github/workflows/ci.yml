@@ -58,6 +58,7 @@ jobs:
       - run: pnpm format:source
       - run: pnpm validate
       - run: pnpm test:integration
+        timeout-minutes: 10
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:browser
         env:

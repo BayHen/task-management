@@ -26,8 +26,9 @@ type Page = {
   page: number;
   pageSize: number;
 };
-type Preference = { inApp: boolean; email: boolean; zalo: boolean };
-type Providers = { inApp: boolean; email: boolean; zalo: boolean };
+
+type Preference = { inApp: boolean; email: boolean };
+type Providers = { inApp: boolean; email: boolean };
 
 export function NotificationCenter({
   workspaceId,
@@ -97,7 +98,6 @@ export function NotificationCenter({
         {
           inApp: preferences.data?.inApp ?? true,
           email: preferences.data?.email ?? false,
-          zalo: preferences.data?.zalo ?? false,
           ...change,
         },
         true,
@@ -245,14 +245,6 @@ export function NotificationCenter({
             />
             {t.notificationEmail}
             {!providers.data?.email ? ` · ${t.notificationUnavailable}` : ""}
-          </label>
-          <label className="notification-preference">
-            <input
-              type="checkbox"
-              checked={preferences.data?.zalo ?? false}
-              disabled={!providers.data?.zalo}
-            />
-            Zalo · {t.notificationUnavailable}
           </label>
         </CoreDialog>
       )}

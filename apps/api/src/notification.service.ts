@@ -15,10 +15,7 @@ import { PermissionService, Transaction } from "./permission.service";
 import { PrismaService } from "./prisma.service";
 import { EmailService, EmailDeliveryError, mailSchema } from "./email.service";
 import { openEmail, sealEmail } from "./email-payload";
-import {
-  EmailNotificationProvider,
-  ZaloNotificationProvider,
-} from "./notification-provider";
+import { EmailNotificationProvider } from "./notification-provider";
 import { ENV, Env } from "./config";
 import { EmailOutboxService } from "./email-outbox.service";
 import { reconcileEmailEvents } from "./email-webhook.controller";
@@ -93,7 +90,6 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
   private busy = false;
   private readonly activeJobs = new Set<Promise<void>>();
   private readonly emailProvider: EmailNotificationProvider;
-  private readonly zaloProvider = new ZaloNotificationProvider();
   constructor(
     private readonly db: PrismaService,
     private readonly policy: PermissionService,
@@ -224,13 +220,13 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
-    const wasReady = this.ready;
     this.stopping = true;
     this.ready = false;
     if (this.recoveryTimer) clearInterval(this.recoveryTimer);
     await this.starting?.catch(() => undefined);
-    await this.closeWorker(!wasReady);
+    await this.worker?.pause(true);
     await Promise.allSettled(this.activeJobs);
+    await this.closeWorker(true);
   }
 
   async queueReminders(now = new Date()) {
@@ -622,14 +618,13 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     return (
       (await this.db.notificationPreference.findUnique({
         where: { userId: uid },
-      })) ?? { inApp: true, email: false, zalo: false }
+      })) ?? { inApp: true, email: false }
     );
   }
   providerStatus() {
     return {
       inApp: true,
       email: this.emailProvider.available(),
-      zalo: this.zaloProvider.available(),
     };
   }
   async setPreference(uid: string, body: unknown) {
@@ -638,16 +633,12 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
         .object({
           inApp: z.boolean(),
           email: z.boolean(),
-          zalo: z.boolean(),
           categories: notificationCategories.optional(),
         })
         .strict(),
       body,
     );
-    if (
-      (data.email && !this.emailProvider.available()) ||
-      (data.zalo && !this.zaloProvider.available())
-    )
+    if (data.email && !this.emailProvider.available())
       throw new ForbiddenException("Provider unavailable");
     return this.db.notificationPreference.upsert({
       where: { userId: uid },

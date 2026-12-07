@@ -401,7 +401,6 @@ model NotificationPreference {
   userId      String   @id @db.Uuid
   inApp       Boolean  @default(true)
   email       Boolean  @default(false)
-  zalo        Boolean  @default(false)
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 

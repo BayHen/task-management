@@ -58,6 +58,34 @@ async function run() {
     const recipient = await register();
     const outsider = await register();
     const wid = workspaces[0]!;
+    const preferencePath = `/workspaces/${wid}/notifications/preferences`;
+    assert.deepEqual(service.providerStatus(), {
+      inApp: true,
+      email: service.providerStatus().email,
+    });
+    for (const zalo of [true, false]) {
+      const response = await fetch(base + preferencePath, {
+        method: "PATCH",
+        headers: {
+          Origin: env.WEB_ORIGIN,
+          Authorization: `Bearer ${owner.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ inApp: true, email: false, zalo }),
+      });
+      assert.equal(response.status, 400);
+    }
+    await service.setPreference(owner.id, { inApp: true, email: false });
+    assert.equal("zalo" in (await service.preference(owner.id)), false);
+    for (const path of [
+      "/auth/zalo",
+      `/workspaces/${wid}/notifications/zalo`,
+      "/webhooks/zalo",
+    ]) {
+      assert.equal((await request(path, owner.token)).status, 404);
+      assert.equal((await request(path, owner.token, {})).status, 404);
+    }
+
     await db.membership.create({
       data: { userId: recipient.id, workspaceId: wid, role: "MEMBER" },
     });

@@ -22,6 +22,7 @@ vi.mock("bullmq", () => ({
       client = Promise.resolve({ status: "ready" });
       waitUntilReady = vi.fn(async () => undefined);
       on = vi.fn();
+      pause = vi.fn(async () => undefined);
       close = vi.fn(async () => undefined);
     },
   ),
@@ -82,7 +83,10 @@ it("schedules durable jobs, routes work and closes Redis resources", async () =>
     throw new Error("Worker processor required");
   await process({ name: "outbox" } as Parameters<typeof process>[0]);
   await process({ name: "reminders" } as Parameters<typeof process>[0]);
-  expect(deliver).toHaveBeenCalledOnce();
+  await process({ name: "zalo", data: { provider: "ZALO" } } as Parameters<
+    typeof process
+  >[0]);
+  expect(deliver).toHaveBeenCalledTimes(2);
   expect(reminders).toHaveBeenCalledOnce();
   reminders.mockRejectedValueOnce(new Error("Database unavailable"));
   await expect(
@@ -126,7 +130,7 @@ it("keeps the API connected without starting a consumer or scheduler", async () 
   await service.onModuleDestroy();
   expect(await service.workerReady()).toBe(false);
 });
-it("forces a disconnected worker closed while still draining its active database work", async () => {
+it("drains active database work before force-closing a disconnected worker", async () => {
   const service = new NotificationService(
     {} as PrismaService,
     {} as PermissionService,
@@ -160,10 +164,55 @@ it("forces a disconnected worker closed while still draining its active database
   const closing = service.onModuleDestroy().then(() => {
     finished = true;
   });
-  await vi.waitFor(() => expect(worker.close).toHaveBeenCalledWith(true));
+  await vi.waitFor(() => expect(worker.pause).toHaveBeenCalledWith(true));
+  expect(worker.close).not.toHaveBeenCalled();
   expect(finished).toBe(false);
   release();
   await active;
   await closing;
+  expect(worker.close).toHaveBeenCalledWith(true);
   expect(finished).toBe(true);
 });
+
+it("exposes only supported channels and rejects obsolete preferences before writing", async () => {
+  const upsert = vi.fn();
+  const service = new NotificationService(
+    { notificationPreference: { upsert } } as unknown as PrismaService,
+    {} as PermissionService,
+    { available: () => true } as EmailService,
+    {} as ReturnType<typeof parseEnv>,
+  );
+  expect(service.providerStatus()).toEqual({ inApp: true, email: true });
+  await expect(
+    service.setPreference("user", {
+      inApp: true,
+      email: false,
+      zalo: true,
+    }),
+  ).rejects.toThrow();
+  expect(upsert).not.toHaveBeenCalled();
+  await service.setPreference("user", { inApp: true, email: false });
+  expect(upsert).toHaveBeenCalledWith({
+    where: { userId: "user" },
+    create: { userId: "user", inApp: true, email: false },
+    update: { inApp: true, email: false },
+  });
+});
+
+it("closes an idle worker without waiting for the BullMQ polling loop", async () => {
+  const service = new NotificationService(
+    {} as PrismaService,
+    {} as PermissionService,
+    {} as EmailService,
+    { REDIS_URL: "redis://localhost" } as ReturnType<typeof parseEnv>,
+  );
+  service.onModuleInit();
+  await vi.waitFor(async () => expect(await service.workerReady()).toBe(true));
+  const worker = vi.mocked(Worker).mock.instances[0]!;
+  vi.mocked(worker.close).mockImplementation(async (force) => {
+    if (!force) await new Promise<void>(() => {});
+  });
+  await service.onModuleDestroy();
+  expect(worker.pause).toHaveBeenCalledWith(true);
+  expect(worker.close).toHaveBeenCalledWith(true);
+}, 1000);

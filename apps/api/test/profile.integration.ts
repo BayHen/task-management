@@ -158,7 +158,6 @@ async function run() {
           {
             inApp: true,
             email: false,
-            zalo: false,
             categories: { comments: false, mentions: false },
           },
           "PATCH",

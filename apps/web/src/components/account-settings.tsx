@@ -36,7 +36,6 @@ export function AccountPreferencesForm({
       api<{
         inApp: boolean;
         email: boolean;
-        zalo: boolean;
         categories?: Record<string, boolean>;
       }>(`${base}/preferences`),
     enabled: !!wid,
@@ -165,7 +164,6 @@ export function AccountPreferencesForm({
                         {
                           inApp: notification.data.inApp,
                           email: notification.data.email,
-                          zalo: notification.data.zalo,
                           [key]: e.target.checked,
                         },
                         true,
@@ -227,7 +225,6 @@ export function AccountPreferencesForm({
                       {
                         inApp: notification.data.inApp,
                         email: notification.data.email,
-                        zalo: notification.data.zalo,
                         categories: {
                           ...notification.data.categories,
                           [key]: e.target.checked,
