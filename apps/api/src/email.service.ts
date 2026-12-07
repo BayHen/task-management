@@ -3,52 +3,85 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from "@nestjs/common";
+import { Resend } from "resend";
+import { z } from "zod";
 import { ENV, Env } from "./config";
-export type Mail = { to: string; subject: string; text: string; key: string };
+
+export const mailSchema = z.object({
+  to: z.email(),
+  subject: z.string().min(1).max(250),
+  text: z.string().min(1).max(10000),
+  key: z.string().min(1).max(256),
+  template: z
+    .object({
+      id: z.string().min(1),
+      variables: z.record(
+        z.string(),
+        z.union([z.string().max(2000), z.number().finite()]),
+      ),
+    })
+    .optional(),
+});
+export type Mail = z.infer<typeof mailSchema>;
 export class EmailDeliveryError extends ServiceUnavailableException {
-  constructor(readonly retryable: boolean) {
+  constructor(
+    readonly retryable: boolean,
+    readonly retryAfterMs = 0,
+  ) {
     super("Email provider unavailable");
   }
 }
+export function retryAfterMs(value?: string, now = Date.now()) {
+  if (!value) return 0;
+  const seconds = Number(value);
+  const delay = Number.isFinite(seconds)
+    ? seconds * 1000
+    : Date.parse(value) - now;
+  return Number.isFinite(delay) ? Math.max(0, delay) : 0;
+}
 @Injectable()
 export class EmailService {
-  constructor(@Inject(ENV) private readonly env: Env) {}
+  private readonly client: Resend;
+  constructor(@Inject(ENV) private readonly env: Env) {
+    this.client = new Resend(env.RESEND_API_KEY ?? "unconfigured");
+  }
   available() {
     return !!this.env.RESEND_API_KEY && !!this.env.EMAIL_FROM;
   }
   async send(mail: Mail) {
-    if (!this.available())
-      throw new ServiceUnavailableException("Email provider unavailable");
+    if (!this.available()) throw new EmailDeliveryError(false);
+    const parsed = mailSchema.safeParse(mail);
+    if (!parsed.success) throw new EmailDeliveryError(false);
     try {
-      const response = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        signal: AbortSignal.timeout(10000),
-        headers: {
-          Authorization: `Bearer ${this.env.RESEND_API_KEY}`,
-          "Content-Type": "application/json",
-          "Idempotency-Key": mail.key,
-        },
-        body: JSON.stringify({
-          from: this.env.EMAIL_FROM,
+      const result = await this.client.emails.send(
+        {
+          from: `${this.env.EMAIL_FROM_NAME} <${this.env.EMAIL_FROM}>`,
           to: [mail.to],
           subject: mail.subject,
-          text: mail.text,
-        }),
-      });
-      if (!response.ok)
+          ...(this.env.EMAIL_REPLY_TO
+            ? { replyTo: this.env.EMAIL_REPLY_TO }
+            : {}),
+          ...(mail.template
+            ? { template: mail.template }
+            : { text: mail.text }),
+        },
+        { idempotencyKey: mail.key, signal: AbortSignal.timeout(10000) },
+      );
+      if (result.error) {
+        const status = result.error.statusCode;
+        const transient =
+          status == null ||
+          status >= 500 ||
+          status === 408 ||
+          status === 429 ||
+          result.error.name === "concurrent_idempotent_requests";
         throw new EmailDeliveryError(
-          response.status >= 500 || [408, 409, 429].includes(response.status),
+          transient,
+          retryAfterMs(result.headers?.["retry-after"]),
         );
-      const data: unknown = await response.json();
-      if (
-        !data ||
-        typeof data !== "object" ||
-        !("id" in data) ||
-        typeof data.id !== "string" ||
-        !data.id
-      )
-        throw new Error("Invalid provider acknowledgment");
-      return data.id;
+      }
+      if (!result.data?.id) throw new EmailDeliveryError(true);
+      return result.data.id;
     } catch (error) {
       if (error instanceof EmailDeliveryError) throw error;
       throw new EmailDeliveryError(true);

@@ -9,7 +9,7 @@ import { Button } from "./ui/button";
 
 type Hit = {
   id: string;
-  kind: "projects" | "tasks" | "subtasks" | "members" | "labels";
+  kind: "projects" | "tasks" | "members" | "labels";
   label: string;
   detail: string | null;
   href: string;
@@ -124,9 +124,9 @@ function SearchDialog({
     debounced.length >= 2
       ? (report.data ?? [])
       : [];
-  const ordered = (
-    ["projects", "tasks", "subtasks", "members", "labels"] as const
-  ).flatMap((kind) => hits.filter((hit) => hit.kind === kind));
+  const ordered = (["projects", "tasks", "members", "labels"] as const).flatMap(
+    (kind) => hits.filter((hit) => hit.kind === kind),
+  );
   return (
     <dialog
       ref={dialog}
@@ -181,36 +181,33 @@ function SearchDialog({
       ) : query.trim().length >= 2 && !hits.length ? (
         <p role="status">{t.empty}</p>
       ) : null}
-      {(["projects", "tasks", "subtasks", "members", "labels"] as const).map(
-        (kind) => {
-          const group = ordered.filter((hit) => hit.kind === kind);
-          return group.length ? (
-            <section key={kind} aria-label={t[kind]}>
-              <h3>{t[kind]}</h3>
-              {group.map((hit) => (
-                <button
-                  className="command-result"
-                  type="button"
-                  key={`${kind}:${hit.id}`}
-                  ref={(element) => {
-                    if (element)
-                      results.current[ordered.indexOf(hit)] = element;
-                  }}
-                  onClick={() => {
-                    onClose();
-                    router.push(hit.href);
-                  }}
-                >
-                  <span>
-                    <Highlight text={hit.label} query={debounced} />
-                    {hit.detail && <small>{hit.detail}</small>}
-                  </span>
-                </button>
-              ))}
-            </section>
-          ) : null;
-        },
-      )}
+      {(["projects", "tasks", "members", "labels"] as const).map((kind) => {
+        const group = ordered.filter((hit) => hit.kind === kind);
+        return group.length ? (
+          <section key={kind} aria-label={t[kind]}>
+            <h3>{t[kind]}</h3>
+            {group.map((hit) => (
+              <button
+                className="command-result"
+                type="button"
+                key={`${kind}:${hit.id}`}
+                ref={(element) => {
+                  if (element) results.current[ordered.indexOf(hit)] = element;
+                }}
+                onClick={() => {
+                  onClose();
+                  router.push(hit.href);
+                }}
+              >
+                <span>
+                  <Highlight text={hit.label} query={debounced} />
+                  {hit.detail && <small>{hit.detail}</small>}
+                </span>
+              </button>
+            ))}
+          </section>
+        ) : null;
+      })}
     </dialog>
   );
 }

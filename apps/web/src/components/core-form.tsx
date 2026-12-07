@@ -36,7 +36,10 @@ export function CoreDialog({
       ref={dialog}
       className={drawer ? "core-dialog task-detail-drawer" : "core-dialog"}
       aria-label={title}
-      onCancel={onClose}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
     >
       <div className="dialog-heading">
         <h2>{title}</h2>

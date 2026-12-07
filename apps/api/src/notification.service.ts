@@ -6,18 +6,27 @@ import {
   OnModuleDestroy,
   OnModuleInit,
   Logger,
+  Optional,
 } from "@nestjs/common";
 import { Queue, Worker } from "bullmq";
 import { z } from "zod";
 import { input, pageQuery, uuid } from "./domain-input";
 import { PermissionService, Transaction } from "./permission.service";
 import { PrismaService } from "./prisma.service";
-import { EmailService, EmailDeliveryError } from "./email.service";
+import { EmailService, EmailDeliveryError, mailSchema } from "./email.service";
+import { openEmail, sealEmail } from "./email-payload";
 import {
   EmailNotificationProvider,
   ZaloNotificationProvider,
 } from "./notification-provider";
 import { ENV, Env } from "./config";
+import { EmailOutboxService } from "./email-outbox.service";
+import { reconcileEmailEvents } from "./email-webhook.controller";
+import { emailLocale, transactionalMail } from "./email-templates";
+import {
+  notificationCategories,
+  notificationEnabled,
+} from "./notification-preference";
 
 export async function queueNotification(
   tx: Transaction,
@@ -82,15 +91,17 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
   private ready = false;
   private readonly logger = new Logger(NotificationService.name);
   private busy = false;
+  private readonly activeJobs = new Set<Promise<void>>();
   private readonly emailProvider: EmailNotificationProvider;
   private readonly zaloProvider = new ZaloNotificationProvider();
   constructor(
     private readonly db: PrismaService,
     private readonly policy: PermissionService,
-    email: EmailService,
+    private readonly email: EmailService,
     @Inject(ENV) private readonly env: Env,
+    @Optional() private readonly transactionalEmails?: EmailOutboxService,
   ) {
-    this.emailProvider = new EmailNotificationProvider(email);
+    this.emailProvider = new EmailNotificationProvider(email, env);
   }
 
   onModuleInit() {
@@ -137,14 +148,14 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(
         "Notification worker unavailable; outbox retained, retrying in 5 seconds",
       );
-      await this.closeWorker();
+      await this.closeWorker(true);
     } finally {
       this.starting = undefined;
     }
   }
 
   private async startWorker() {
-    await this.closeWorker();
+    await this.closeWorker(true);
     const connection = {
       url: this.env.REDIS_URL,
       connectTimeout: 1000,
@@ -180,12 +191,18 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     this.worker = new Worker(
       "taskflow-notifications",
       async (job) => {
-        if (job.name === "reminders") await this.queueReminders();
-        else await this.deliver();
+        const work =
+          job.name === "reminders" ? this.queueReminders() : this.deliver();
+        this.activeJobs.add(work);
+        try {
+          await work;
+        } finally {
+          this.activeJobs.delete(work);
+        }
       },
       {
         connection: { ...connection, maxRetriesPerRequest: null },
-        concurrency: 1,
+        concurrency: this.env.EMAIL_WORKER_CONCURRENCY,
       },
     );
     this.worker.on("error", () => {
@@ -199,19 +216,21 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     this.ready = true;
   }
 
-  private async closeWorker() {
-    await this.worker?.close();
+  private async closeWorker(force = false) {
+    await this.worker?.close(force);
     await this.queue?.close();
     this.worker = undefined;
     this.queue = undefined;
   }
 
   async onModuleDestroy() {
+    const wasReady = this.ready;
     this.stopping = true;
     this.ready = false;
     if (this.recoveryTimer) clearInterval(this.recoveryTimer);
     await this.starting?.catch(() => undefined);
-    await this.closeWorker();
+    await this.closeWorker(!wasReady);
+    await Promise.allSettled(this.activeJobs);
   }
 
   async queueReminders(now = new Date()) {
@@ -281,7 +300,10 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
               const preference = await tx.notificationPreference.findUnique({
                 where: { userId: event.recipientId },
               });
-              if (preference?.inApp !== false)
+              if (
+                preference?.inApp !== false &&
+                notificationEnabled(event.kind, preference?.categories)
+              )
                 await tx.notification.upsert({
                   where: { outboxId: id },
                   create: {
@@ -294,7 +316,10 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
                   },
                   update: {},
                 });
-              if (preference?.email)
+              if (
+                preference?.email &&
+                notificationEnabled(event.kind, preference.categories)
+              )
                 await tx.notificationDelivery.upsert({
                   where: {
                     outboxId_provider: { outboxId: id, provider: "EMAIL" },
@@ -337,6 +362,7 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
         { timeout: 15000 },
       );
       await this.dispatchEmail();
+      await this.transactionalEmails?.deliver();
     } finally {
       this.busy = false;
     }
@@ -363,6 +389,7 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
           status: "FAILED",
           lastError: "Retry window exhausted; reconcile provider before retry",
           claimedAt: null,
+          payload: null,
         },
       });
       const rows = await tx.$queryRaw<
@@ -375,7 +402,7 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       });
       const recipient = await tx.user.findUnique({
         where: { id: delivery.outbox.recipientId },
-        select: { email: true },
+        select: { email: true, preferences: true },
       });
       return tx.notificationDelivery.update({
         where: { id: rows[0]!.id },
@@ -385,6 +412,21 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
           attempts: { increment: 1 },
           firstAttemptAt: delivery.firstAttemptAt ?? new Date(),
           recipientEmail: delivery.recipientEmail ?? recipient?.email,
+          payload:
+            delivery.payload ??
+            (recipient
+              ? sealEmail(
+                  transactionalMail(
+                    this.env,
+                    "notification",
+                    emailLocale(recipient.preferences),
+                    recipient.email,
+                    `${this.env.WEB_ORIGIN}/workspaces/${delivery.outbox.workspaceId}/projects${delivery.outbox.projectId ? `/${delivery.outbox.projectId}${delivery.outbox.taskId ? `/tasks/${delivery.outbox.taskId}` : ""}` : ""}`,
+                    delivery.outbox.id,
+                  ),
+                  this.env.JWT_SECRET,
+                )
+              : null),
         },
         include: { outbox: true },
       });
@@ -407,18 +449,26 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
           const preference = await tx.notificationPreference.findUnique({
             where: { userId: event.recipientId },
           });
-          if (!preference?.email) throw new ForbiddenException();
+          if (
+            !preference?.email ||
+            !notificationEnabled(event.kind, preference.categories)
+          )
+            throw new ForbiddenException();
           await tx.$queryRaw`SELECT id FROM "User" WHERE id=${event.recipientId}::uuid FOR SHARE`;
           const recipient = await tx.user.findUniqueOrThrow({
             where: { id: event.recipientId },
           });
           if (recipient.email !== claimed.recipientEmail)
             throw new ForbiddenException();
-          return this.emailProvider.send({
-            to: recipient.email,
-            link: `${this.env.WEB_ORIGIN}/workspaces/${event.workspaceId}/projects${event.projectId ? `/${event.projectId}${event.taskId ? `/tasks/${event.taskId}` : ""}` : ""}`,
-            key: event.id,
-          });
+          let mail;
+          try {
+            mail = mailSchema.parse(
+              openEmail(claimed.payload!, this.env.JWT_SECRET),
+            );
+          } catch {
+            throw new EmailDeliveryError(false);
+          }
+          return this.email.send(mail);
         },
         { timeout: 15000 },
       );
@@ -429,10 +479,15 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
           claimedAt: claimed.claimedAt,
         },
         data: {
-          status: "DELIVERED",
+          status: "ACCEPTED",
           providerId,
           claimedAt: null,
+          payload: null,
         },
+      });
+      await this.db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${providerId}, 0))::text`;
+        await reconcileEmailEvents(tx, providerId);
       });
     } catch (error) {
       const permanent =
@@ -448,9 +503,14 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
         },
         data: {
           status: permanent || attempts >= 5 ? "FAILED" : "RETRY",
+          ...(permanent || attempts >= 5 ? { payload: null } : {}),
           attempts,
           nextAttemptAt: new Date(
-            Date.now() + Math.min(3600000, 1000 * 2 ** attempts),
+            Date.now() +
+              Math.max(
+                Math.min(3600000, 1000 * 2 ** attempts),
+                error instanceof EmailDeliveryError ? error.retryAfterMs : 0,
+              ),
           ),
           claimedAt: null,
           lastError: permanent ? "Delivery denied" : "Delivery failed",
@@ -499,7 +559,33 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
         },
       }),
     ]);
-    return { items, total, unreadCount, page, pageSize };
+    const events = await this.db.notificationOutbox.findMany({
+      where: {
+        id: { in: items.map((item) => item.outboxId) },
+        workspaceId: wid,
+        recipientId: uid,
+      },
+      select: { id: true, actorId: true },
+    });
+    const actors = await this.db.membership.findMany({
+      where: {
+        workspaceId: wid,
+        userId: { in: events.map((event) => event.actorId) },
+      },
+      select: { user: { select: { id: true, name: true } } },
+    });
+    const people = new Map(actors.map((actor) => [actor.user.id, actor.user]));
+    const byEvent = new Map(events.map((event) => [event.id, event.actorId]));
+    return {
+      items: items.map((item) => ({
+        ...item,
+        actor: people.get(byEvent.get(item.outboxId) ?? "") ?? null,
+      })),
+      total,
+      unreadCount,
+      page,
+      pageSize,
+    };
   }
   async read(wid: string, uid: string, id: string) {
     input(uuid, id);
@@ -549,7 +635,12 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
   async setPreference(uid: string, body: unknown) {
     const data = input(
       z
-        .object({ inApp: z.boolean(), email: z.boolean(), zalo: z.boolean() })
+        .object({
+          inApp: z.boolean(),
+          email: z.boolean(),
+          zalo: z.boolean(),
+          categories: notificationCategories.optional(),
+        })
         .strict(),
       body,
     );

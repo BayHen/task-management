@@ -12,27 +12,12 @@ type Item = {
   version: number;
   title: string;
   status: string;
-  parentId: string | null;
   workflowStatusId: string;
   estimatedMinutes: number | null;
   progress: number;
-  checklistProgress: number;
-  subtaskTotal: number;
-  subtaskCompleted: number;
   canEdit: boolean;
   canManage: boolean;
   labels: { labelId: string }[];
-  checklists: {
-    id: string;
-    name: string;
-    items: {
-      id: string;
-      text: string;
-      completedAt: string | null;
-      position: number;
-    }[];
-  }[];
-  predecessors: { predecessorId: string }[];
 };
 type Configuration = {
   statuses: {
@@ -317,143 +302,25 @@ async function run() {
       ).status,
       409,
     );
-    task = await ok(
-      await mutate(
-        task.id,
-        "/checklists",
-        { name: "Release checklist" },
-        member,
-      ),
-    );
-    const cid = task.checklists[0]!.id;
-    task = await ok(
-      await mutate(
-        task.id,
-        `/checklists/${cid}/items`,
-        { text: "Review code" },
-        member,
-      ),
-    );
-    task = await ok(
-      await mutate(
-        task.id,
-        `/checklists/${cid}/items`,
-        { text: "Run checks" },
-        member,
-      ),
-    );
-    const first = task.checklists[0]!.items[0]!,
-      second = task.checklists[0]!.items[1]!;
-    task = await ok(
-      await mutate(
-        task.id,
-        `/checklists/${cid}/items/${first.id}`,
-        { completed: true },
-        member,
-        "PATCH",
-      ),
-    );
-    assert.equal(task.checklistProgress, 50);
-    assert.equal(task.status, "TODO");
-    task = await ok(
-      await mutate(
-        task.id,
-        `/checklists/${cid}/items/${second.id}/reorder`,
-        { beforeId: first.id },
-        member,
-      ),
-    );
-    assert.equal(task.checklists[0]!.items[0]!.id, second.id);
+    for (const path of ["/parent", "/dependencies", "/checklists"]) {
+      assert.equal((await mutate(task.id, path)).status, 404);
+    }
     assert.equal(
-      (
-        await mutate(
-          task.id,
-          `/checklists/${randomUUID()}/items`,
-          { text: "Guessed" },
-          member,
-        )
-      ).status,
-      404,
-    );
-    assert.equal(
-      (
-        await mutate(
-          task.id,
-          `/checklists/${cid}/items/${first.id}`,
-          { completed: false },
-          viewer,
-          "PATCH",
-        )
-      ).status,
-      403,
-    );
-    task = await ok(
-      await mutate(
-        task.id,
-        `/checklists/${cid}`,
-        { name: "Renamed" },
-        member,
-        "PATCH",
-      ),
-    );
-    assert.equal(task.checklists[0]!.name, "Renamed");
-    task = await ok(
-      await mutate(
-        task.id,
-        `/checklists/${cid}/items/${second.id}`,
-        {},
-        member,
-        "DELETE",
-      ),
-    );
-    assert.equal(task.checklistProgress, 100);
-    task = await ok(
-      await mutate(
-        task.id,
-        "/checklists",
-        { name: "Second checklist" },
-        member,
-      ),
-    );
-    const cid2 = task.checklists.find((c) => c.id !== cid)!.id;
-    task = await ok(
-      await mutate(
-        task.id,
-        `/checklists/${cid2}/reorder`,
-        { beforeId: cid },
-        member,
-      ),
-    );
-    assert.equal(task.checklists[0]!.id, cid2);
-    task = await ok(
-      await mutate(task.id, `/checklists/${cid2}`, {}, member, "DELETE"),
-    );
-    const parent = await create("Parent"),
-      child = await create("Child", { parentId: parent.id });
-    let leaf = child;
-    assert.equal((await get(parent.id)).subtaskTotal, 1);
-    for (let level = 3; level <= 5; level++)
-      leaf = await create("Level " + level, { parentId: leaf.id });
-    assert.equal(
-      (await req(tasks, { title: "Too deep", parentId: leaf.id })).status,
+      (await req(tasks, { title: "Removed hierarchy", parentId: task.id }))
+        .status,
       400,
     );
-    assert.equal(
-      (await mutate(parent.id, "/parent", { parentId: leaf.id })).status,
-      400,
-    );
-    assert.equal(
-      (await mutate(child.id, "/parent", { parentId: child.id })).status,
-      400,
-    );
-    assert.equal(
-      (await mutate(child.id, "/parent", { parentId: null }, member)).status,
-      403,
-    );
-    assert.equal(
-      (await mutate(parent.id, "", {}, owner, "DELETE")).status,
-      409,
-    );
+    assert.equal((await req(tasks + "?parentId=root")).status, 400);
+    const independent = await create("Independent task");
+    assert.equal(independent.progress, 0);
+    assert.equal("parentId" in independent, false);
+    assert.equal("checklists" in independent, false);
+    assert.equal("predecessors" in independent, false);
+    await transition(independent.id, "IN_PROGRESS");
+    await transition(independent.id, "DONE");
+    await transition(independent.id, "TODO");
+    await ok(await mutate(independent.id, "", {}, owner, "DELETE"));
+    await ok(await mutate(independent.id, "/restore"));
     const otherResponse = await req(projects, {
       name: "Other advanced project",
     });
@@ -465,21 +332,12 @@ async function run() {
     assert.equal(foreignTaskResponse.status, 201);
     const foreignTask = (await foreignTaskResponse.json()) as Item;
     assert.equal(
-      (await mutate(parent.id, "/parent", { parentId: foreignTask.id })).status,
-      404,
+      (await mutate(independent.id, "/move", { projectId: otherProject.id }))
+        .status,
+      201,
     );
-    assert.equal(
-      (
-        await mutate(parent.id, "/dependencies", {
-          predecessorId: foreignTask.id,
-        })
-      ).status,
-      404,
-    );
-    assert.equal(
-      (await mutate(parent.id, "/move", { projectId: otherProject.id })).status,
-      409,
-    );
+    assert.equal((await req(otherTasks + "/" + independent.id)).status, 200);
+
     assert.equal(
       (await mutate(task.id, "/move", { projectId: otherProject.id })).status,
       409,
@@ -535,117 +393,6 @@ async function run() {
     );
     task = await transition(task.id, "DONE", {}, projectOwner);
     assert.equal(task.progress, 100);
-    const dependencyA = await create("Dependency A"),
-      dependencyB = await create("Dependency B"),
-      dependencyC = await create("Dependency C");
-    await ok(
-      await mutate(dependencyB.id, "/dependencies", {
-        predecessorId: dependencyA.id,
-      }),
-    );
-    await ok(
-      await mutate(dependencyC.id, "/dependencies", {
-        predecessorId: dependencyB.id,
-      }),
-    );
-    assert.equal(
-      (
-        await mutate(dependencyA.id, "/dependencies", {
-          predecessorId: dependencyC.id,
-        })
-      ).status,
-      409,
-    );
-    assert.equal(
-      (
-        await mutate(dependencyA.id, "/dependencies", {
-          predecessorId: dependencyA.id,
-        })
-      ).status,
-      400,
-    );
-    assert.equal(
-      (await mutate(dependencyB.id, "/transition", { status: "IN_PROGRESS" }))
-        .status,
-      409,
-    );
-    assert.equal(
-      (await mutate(dependencyA.id, "", {}, owner, "DELETE")).status,
-      409,
-    );
-    for (const status of ["IN_PROGRESS", "IN_REVIEW", "DONE"])
-      await transition(dependencyA.id, status);
-    await transition(dependencyB.id, "IN_PROGRESS");
-    assert.equal(
-      (await mutate(dependencyA.id, "/transition", { status: "IN_PROGRESS" }))
-        .status,
-      409,
-    );
-    await transition(dependencyB.id, "TODO");
-    await transition(dependencyA.id, "IN_PROGRESS");
-    await ok(
-      await mutate(
-        dependencyB.id,
-        "/dependencies",
-        { predecessorId: dependencyA.id },
-        owner,
-        "DELETE",
-      ),
-    );
-    const dateA = await create("Dated predecessor", {
-        dueAt: "2030-01-02T16:59:59.999Z",
-      }),
-      dateB = await create("Dated successor", {
-        startAt: "2030-01-02T17:00:00.000Z",
-      });
-    await ok(
-      await mutate(dateB.id, "/dependencies", { predecessorId: dateA.id }),
-    );
-    assert.equal(
-      (
-        await mutate(
-          dateB.id,
-          "",
-          { startAt: "2030-01-01T17:00:00Z" },
-          owner,
-          "PATCH",
-        )
-      ).status,
-      400,
-    );
-    assert.equal(
-      (
-        await mutate(
-          dateA.id,
-          "",
-          { dueAt: "2030-01-03T16:59:59Z" },
-          owner,
-          "PATCH",
-        )
-      ).status,
-      400,
-    );
-    const x = await create("Concurrent X"),
-      y = await create("Concurrent Y");
-    const depRace = await Promise.all([
-      req(tasks + `/${x.id}/dependencies`, {
-        version: x.version,
-        predecessorId: y.id,
-      }),
-      req(tasks + `/${y.id}/dependencies`, {
-        version: y.version,
-        predecessorId: x.id,
-      }),
-    ]);
-    assert.equal(depRace.filter((r) => r.status === 201).length, 1);
-    assert.ok(depRace.every((r) => [201, 409].includes(r.status)));
-    const h1 = await create("Hierarchy race 1"),
-      h2 = await create("Hierarchy race 2");
-    const hierarchyRace = await Promise.all([
-      req(tasks + `/${h1.id}/parent`, { version: h1.version, parentId: h2.id }),
-      req(tasks + `/${h2.id}/parent`, { version: h2.version, parentId: h1.id }),
-    ]);
-    assert.equal(hierarchyRace.filter((r) => r.status === 201).length, 1);
     const list = await req(
       tasks +
         `?labelId=${label.id}&sort=estimatedMinutes&direction=desc&effortMin=60`,
@@ -654,12 +401,6 @@ async function run() {
     assert.deepEqual(
       ((await list.json()) as { items: Item[] }).items.map((t) => t.id),
       [task.id],
-    );
-    const children = await req(tasks + `?parentId=${parent.id}`);
-    assert.equal(children.status, 200);
-    assert.deepEqual(
-      ((await children.json()) as { items: Item[] }).items.map((t) => t.id),
-      [child.id],
     );
     assert.equal((await req(tasks + "?sort=passwordHash")).status, 400);
     assert.equal((await req(tasks + "?effortMin=100&effortMax=1")).status, 400);
@@ -793,21 +534,6 @@ async function run() {
         }),
         1,
       );
-    const trashedParent = await create("Parent in trash");
-    const trashedChild = await create("Child in trash", {
-      parentId: trashedParent.id,
-    });
-    await ok(await mutate(trashedChild.id, "", {}, owner, "DELETE"));
-    await ok(await mutate(trashedParent.id, "", {}, owner, "DELETE"));
-    const trashResponse = await req(tasks + "?deleted=true");
-    assert.equal(trashResponse.status, 200);
-    const trash = (await trashResponse.json()) as {
-      items: { id: string; parent: unknown }[];
-    };
-    assert.equal(
-      trash.items.find((item) => item.id === trashedChild.id)?.parent,
-      null,
-    );
     const loose = await create("Delete and restore");
     await ok(await mutate(loose.id, "", {}, owner, "DELETE"));
     assert.equal(
@@ -819,16 +545,6 @@ async function run() {
       db.task.update({
         where: { id: loose.id },
         data: { status: "DONE", completedAt: new Date() },
-      }),
-    );
-    await assert.rejects(
-      db.taskDependency.create({
-        data: {
-          predecessorId: loose.id,
-          successorId: foreignTask.id,
-          workspaceId: wid,
-          projectId: project.id,
-        },
       }),
     );
     const labelNow = (await cfg()).labels.find((l) => l.id === label.id)!;
@@ -975,13 +691,13 @@ async function run() {
       views: { id: string }[];
       preference: {
         activeViewId: string;
-        settings: { view: string; rootOnly: boolean; effortMin: number };
+        settings: { view: string; effortMin: number };
       };
     };
     assert.equal(ownedViews.views.length, 1);
     assert.equal(ownedViews.preference.activeViewId, saved.id);
     assert.equal(ownedViews.preference.settings.view, "today");
-    assert.equal(ownedViews.preference.settings.rootOnly, true);
+    assert.equal("rootOnly" in ownedViews.preference.settings, false);
     assert.equal(ownedViews.preference.settings.effortMin, 30);
     assert.equal(
       (
@@ -1024,11 +740,11 @@ async function run() {
       201,
     );
     assert.equal(
-      (await mutate(loose.id, "/checklists", { name: "Archived" })).status,
+      (await mutate(loose.id, "/labels", { labelIds: [] })).status,
       409,
     );
     console.log(
-      "PASS: advanced task hierarchy/depth/cycles/concurrency, labels and scoped configuration, checklist CRUD/toggle/order/progress, effort/filter/sort/pagination, custom status compatibility and approval policy, Finish-to-Start completion/date/reopen constraints, concurrent dependency cycles, relation versions, unsafe delete/move denial, archived/deleted restrictions, cross-workspace/project API and FK isolation; Phase 2 data preserved",
+      "PASS: task configuration, labels, effort/filter/sort/pagination, workflow approval policy, removed relation endpoints, archived/deleted restrictions and tenant isolation",
     );
   } finally {
     await db.workspace.deleteMany({ where: { id: { in: wids } } });

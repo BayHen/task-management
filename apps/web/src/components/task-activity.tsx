@@ -6,11 +6,13 @@ import { api } from "@/lib/api";
 import { CoreText, message } from "@/lib/core-dictionary";
 import { PageResult } from "@/lib/core-types";
 import { Button } from "./ui/button";
+import { Avatar } from "./ui/patterns";
 
 type Activity = {
   id: string;
   action: string;
   actorName: string;
+  actorId: string;
   createdAt: string;
   changes: unknown;
 };
@@ -24,6 +26,7 @@ export const activityLabels: Record<string, Record<string, string>> = {
     "task.updated": "updated this task",
     "task.status_changed": "changed the status",
     "task.assignees_changed": "changed the assignees",
+    "task.labels_changed": "changed the labels",
     "task.bulk_updated": "updated this task in bulk",
     "task.deleted": "moved this task to trash",
     "task.restored": "restored this task",
@@ -49,6 +52,7 @@ export const activityLabels: Record<string, Record<string, string>> = {
     "task.updated": "đã cập nhật công việc",
     "task.status_changed": "đã đổi trạng thái",
     "task.assignees_changed": "đã đổi người phụ trách",
+    "task.labels_changed": "đã đổi nhãn",
     "task.bulk_updated": "đã cập nhật công việc hàng loạt",
     "task.deleted": "đã chuyển công việc vào thùng rác",
     "task.restored": "đã khôi phục công việc",
@@ -84,7 +88,7 @@ export function TaskActivity({
   });
   const copy = locale.startsWith("vi") ? activityLabels.vi : activityLabels.en;
   return (
-    <section className="task-comments" aria-labelledby="task-activity-title">
+    <section className="task-history" aria-labelledby="task-activity-title">
       <div className="task-comments-heading">
         <h3 id="task-activity-title">{t.taskActivity}</h3>
         <span>{activity.data?.total ?? 0}</span>
@@ -102,15 +106,22 @@ export function TaskActivity({
         <ol className="task-comments-list">
           {activity.data.items.map((entry) => (
             <li key={entry.id}>
-              <div className="task-comment-meta">
-                <strong>{entry.actorName}</strong>
-                <span>{copy?.[entry.action] ?? entry.action}</span>
-                <time dateTime={entry.createdAt}>
-                  {new Intl.DateTimeFormat(locale, {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  }).format(new Date(entry.createdAt))}
-                </time>
+              <Avatar
+                name={entry.actorName}
+                userId={entry.actorId}
+                workspaceId={base.split("/")[2]}
+              />
+              <div className="task-comment-content">
+                <div className="task-comment-meta">
+                  <strong>{entry.actorName}</strong>
+                  <span>{copy?.[entry.action] ?? entry.action}</span>
+                  <time dateTime={entry.createdAt}>
+                    {new Intl.DateTimeFormat(locale, {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    }).format(new Date(entry.createdAt))}
+                  </time>
+                </div>
               </div>
             </li>
           ))}

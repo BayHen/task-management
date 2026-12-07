@@ -57,7 +57,6 @@ export type PersonalTaskSettings = {
   dueAfter: string | null;
   dueBefore: string | null;
   overdue: boolean;
-  rootOnly: boolean;
   effortMin: number | null;
   effortMax: number | null;
   sort: string;
@@ -84,7 +83,6 @@ export const defaultPersonalTaskSettings: PersonalTaskSettings = {
   dueAfter: null,
   dueBefore: null,
   overdue: false,
-  rootOnly: false,
   effortMin: null,
   effortMax: null,
   sort: "position",
@@ -141,23 +139,14 @@ export function displayDate(value: string | null, locale: string) {
     : "—";
 }
 export type TaskSummary = {
-  parentId: string | null;
-  parent: { id: string; title: string; status: string } | null;
+  hiddenFromKanban: boolean;
   estimatedMinutes: number | null;
   workflowStatusId: string;
   workflowStatus: WorkflowStatus;
   labels: { labelId: string; label: TaskLabel }[];
-  checklistProgress: number;
-  checklistTotal: number;
-  checklistCompleted: number;
-  subtaskProgress: number;
-  subtaskTotal: number;
   commentCount: number;
   attachmentCount: number;
-  subtaskCompleted: number;
   progress: number;
-  blockedBy: string[];
-  dependencyIds: string[];
   id: string;
   workspaceId: string;
   projectId: string;
@@ -181,11 +170,7 @@ export type TaskSummary = {
     member: { membership: { user: { id: string; name: string } } };
   }[];
 };
-export type Task = TaskSummary & {
-  checklists: TaskChecklist[];
-  predecessors: { predecessorId: string; predecessor: RelatedTask }[];
-  successors: { successorId: string; successor: RelatedTask }[];
-};
+export type Task = TaskSummary;
 
 export const taskStatuses = [
   "TODO",
@@ -216,25 +201,6 @@ export type TaskLabel = {
   name: string;
   color: string;
   version: number;
-};
-export type TaskChecklist = {
-  id: string;
-  name: string;
-  position: number;
-  items: {
-    id: string;
-    text: string;
-    completedAt: string | null;
-    position: number;
-  }[];
-};
-export type RelatedTask = {
-  id: string;
-  title: string;
-  status: string;
-  startAt: string | null;
-  dueAt: string | null;
-  completedAt: string | null;
 };
 export type TaskConfiguration = {
   statuses: WorkflowStatus[];

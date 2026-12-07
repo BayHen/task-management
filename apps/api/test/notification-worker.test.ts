@@ -126,3 +126,44 @@ it("keeps the API connected without starting a consumer or scheduler", async () 
   await service.onModuleDestroy();
   expect(await service.workerReady()).toBe(false);
 });
+it("forces a disconnected worker closed while still draining its active database work", async () => {
+  const service = new NotificationService(
+    {} as PrismaService,
+    {} as PermissionService,
+    {} as EmailService,
+    parseEnv({
+      WEB_ORIGIN: "http://localhost:3000",
+      DATABASE_URL: "postgresql://localhost/taskflow_test",
+      REDIS_URL: "redis://localhost",
+      JWT_SECRET: "synthetic-secret-at-least-32-characters",
+    }),
+  );
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.spyOn(service, "deliver").mockReturnValue(gate);
+  service.onModuleInit();
+  await vi.waitFor(async () => expect(await service.workerReady()).toBe(true));
+  const worker = vi.mocked(Worker).mock.instances[0]!;
+  const process = vi.mocked(Worker).mock.calls[0]![1];
+  if (typeof process !== "function")
+    throw new Error("Worker processor required");
+  const active = process({ name: "outbox" } as Parameters<typeof process>[0]);
+  const listener = vi
+    .mocked(worker.on)
+    .mock.calls.find(([name]) => name === "error")?.[1];
+  if (typeof listener !== "function")
+    throw new Error("Worker error handler required");
+  (listener as (error: Error) => void)(new Error("Synthetic disconnect"));
+  let finished = false;
+  const closing = service.onModuleDestroy().then(() => {
+    finished = true;
+  });
+  await vi.waitFor(() => expect(worker.close).toHaveBeenCalledWith(true));
+  expect(finished).toBe(false);
+  release();
+  await active;
+  await closing;
+  expect(finished).toBe(true);
+});

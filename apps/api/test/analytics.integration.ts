@@ -100,7 +100,7 @@ async function run() {
       taskIds.push(task.id);
       await db.projectTaskStatus.update({
         where: { id: todo.id },
-        data: { name: "Custom queue" },
+        data: { name: "Custom queue", color: "#f97316" },
       });
       await db.milestone.createMany({
         data: [
@@ -217,6 +217,11 @@ async function run() {
     );
     assert.equal(owner.milestoneCount, 4);
     assert.equal(owner.completedMilestones, 2);
+    assert.ok(
+      owner.status
+        .filter((status) => status.name === "Custom queue")
+        .every((status) => status.color === "#f97316"),
+    );
     assert.equal(
       owner.status
         .filter((status) => status.name === "Custom queue")
@@ -433,14 +438,13 @@ async function run() {
       data: {
         workspaceId: wid,
         projectId: projectIds[0]!,
-        parentId: taskIds[0]!,
         workflowStatusId: queue.id,
         title: "Công việc <img src=x onerror=alert(1)>",
       },
     });
     assert.equal(
       (await search.search(wid, ids[1]!, { q: "cong viec" }))[0]!.kind,
-      "subtasks",
+      "tasks",
     );
     for (const projectId of projectIds.slice(0, 2))
       await db.label.create({

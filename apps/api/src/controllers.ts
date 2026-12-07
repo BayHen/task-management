@@ -197,20 +197,28 @@ export class AuthController {
   @Get("sessions")
   @UseGuards(AccessGuard)
   @ApiBearerAuth()
-  sessions(@Req() req: AuthRequest) {
-    return this.db.session.findMany({
+  async sessions(@Req() req: AuthRequest) {
+    const current = await this.db.session.findUniqueOrThrow({
+      where: { id: req.user.sessionId },
+      select: { familyId: true },
+    });
+    const sessions = await this.db.session.findMany({
       where: {
         userId: req.user.id,
         revokedAt: null,
         rotatedAt: null,
         expiresAt: { gt: new Date() },
       },
-      select: { id: true, createdAt: true, expiresAt: true },
+      select: { id: true, createdAt: true, expiresAt: true, familyId: true },
     });
+    return sessions.map(({ familyId, ...session }) => ({
+      ...session,
+      current: familyId === current.familyId,
+    }));
   }
   @Post("sessions/:id/revoke")
   @HttpCode(204)
-  @UseGuards(AccessGuard)
+  @UseGuards(AccessGuard, OriginGuard)
   @ApiBearerAuth()
   async revoke(
     @Req() req: AuthRequest,

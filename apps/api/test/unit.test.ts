@@ -193,11 +193,11 @@ describe("Resend HTTP provider boundary", () => {
           key: "invitation-fixture",
         }),
       ).toBe("provider-test-id");
-      expect(captured?.headers).toMatchObject({
-        "Idempotency-Key": "invitation-fixture",
-      });
+      expect(new Headers(captured?.headers).get("Idempotency-Key")).toBe(
+        "invitation-fixture",
+      );
       expect(JSON.parse(captured!.body as string)).toEqual({
-        from: "sender@example.test",
+        from: "TaskFlow <sender@example.test>",
         to: ["recipient@example.test"],
         subject: "Test",
         text: "Link",
@@ -340,45 +340,42 @@ describe("advanced canonical tasks", () => {
     ).toBe(false);
     expect(d.taskQuery.safeParse({ sort: "passwordHash" }).success).toBe(false);
   });
-  it("enforces finish-to-start completion and date compatibility", async () => {
-    const { validateFinishToStart } = await import("../src/task-graph");
-    const predecessor = {
-      status: "TODO" as const,
-      completedAt: null,
-      startAt: null,
-      dueAt: new Date("2030-01-02T16:59:59.999Z"),
-    };
-    const successor = {
-      status: "TODO" as const,
-      completedAt: null,
-      startAt: new Date("2030-01-02T17:00:00Z"),
-      dueAt: null,
-    };
-    expect(() => validateFinishToStart(predecessor, successor)).not.toThrow();
-    expect(() =>
-      validateFinishToStart(predecessor, {
-        ...successor,
-        status: "IN_PROGRESS",
-      }),
-    ).toThrow();
-    expect(() =>
-      validateFinishToStart(
-        { ...predecessor, status: "DONE", completedAt: new Date() },
-        { ...successor, status: "IN_PROGRESS" },
+  it("rejects removed task hierarchy inputs", async () => {
+    const d = await import("../src/domain-input");
+    expect(
+      d.taskCreate.safeParse({ title: "Task", parentId: null }).success,
+    ).toBe(false);
+    expect(d.taskQuery.safeParse({ parentId: "root" }).success).toBe(false);
+  });
+});
+describe("Kanban completion retention", () => {
+  it("hides completed tasks only after seven full days and keeps reopened tasks visible", async () => {
+    const { hiddenFromKanban } = await import("../src/task.service");
+    const now = Date.parse("2026-12-07T12:00:00Z");
+    const cutoff = now - 7 * 86400000;
+    expect(
+      hiddenFromKanban(
+        { status: "DONE", completedAt: new Date(cutoff + 1) },
+        now,
       ),
-    ).not.toThrow();
-    expect(() =>
-      validateFinishToStart(predecessor, {
-        ...successor,
-        startAt: new Date("2030-01-01T17:00:00Z"),
-      }),
-    ).toThrow();
-    expect(() =>
-      validateFinishToStart(predecessor, {
-        ...successor,
-        startAt: null,
-        dueAt: new Date("2030-01-01T16:59:59.999Z"),
-      }),
-    ).not.toThrow();
+    ).toBe(false);
+    expect(
+      hiddenFromKanban({ status: "DONE", completedAt: new Date(cutoff) }, now),
+    ).toBe(true);
+    expect(
+      hiddenFromKanban(
+        { status: "DONE", completedAt: new Date(cutoff - 1) },
+        now,
+      ),
+    ).toBe(true);
+    expect(hiddenFromKanban({ status: "DONE", completedAt: null }, now)).toBe(
+      false,
+    );
+    expect(
+      hiddenFromKanban(
+        { status: "TODO", completedAt: new Date(cutoff - 1) },
+        now,
+      ),
+    ).toBe(false);
   });
 });

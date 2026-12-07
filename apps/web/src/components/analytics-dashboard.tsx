@@ -98,7 +98,7 @@ export function AnalyticsDashboard({
   }
   function chart(
     title: string,
-    rows: { name: string; count: number }[],
+    rows: { name: string; count: number; fill?: string }[],
     kind: "bar" | "line" | "donut",
   ) {
     return (
@@ -317,7 +317,6 @@ export function AnalyticsDashboard({
                   "tasks",
                   "completed",
                   "remaining",
-                  "dependencyConflicts",
                   "inProgress",
                   "overdue",
                   "upcoming",
@@ -352,7 +351,14 @@ export function AnalyticsDashboard({
               ))}
             </div>
             <div className="analytics-grid">
-              {chart(t.distribution, report.data.status, "donut")}
+              {chart(
+                t.distribution,
+                report.data.status.map((status) => ({
+                  ...status,
+                  fill: status.color,
+                })),
+                "donut",
+              )}
               {chart(
                 t.priorities,
                 report.data.priority.map((p) => ({

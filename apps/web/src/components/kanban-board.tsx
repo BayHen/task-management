@@ -6,7 +6,7 @@ import {
   useDraggable,
   useDroppable,
 } from "@dnd-kit/react";
-import { GripVertical } from "lucide-react";
+import { GripVertical, Trash2 } from "lucide-react";
 import { AvatarGroup, PriorityIndicator } from "./ui/patterns";
 import { ReactNode, useRef } from "react";
 import { CoreText, message } from "@/lib/core-dictionary";
@@ -24,6 +24,7 @@ function Card({
   t,
   locale,
   onOpen,
+  onDelete,
   actions,
 }: {
   task: TaskSummary;
@@ -31,6 +32,7 @@ function Card({
   t: CoreText;
   locale: "vi" | "en";
   onOpen: (id: string, opener: HTMLElement) => void;
+  onDelete: (task: TaskSummary) => void;
   actions: ReactNode;
 }) {
   const {
@@ -47,7 +49,27 @@ function Card({
   });
   return (
     <li ref={dropRef} data-over={isDropTarget}>
-      <article ref={dragRef} className="kanban-card" data-dragging={isDragging}>
+      <article
+        ref={dragRef}
+        className="kanban-card"
+        data-dragging={isDragging}
+        data-draggable={task.canEdit && !locked}
+        title={task.canEdit ? t.taskCardHint : task.title}
+        onClick={(event) => {
+          if (
+            isDragging ||
+            (event.target instanceof Element &&
+              event.target.closest("button, select, input, a"))
+          )
+            return;
+          onOpen(
+            task.id,
+            event.currentTarget.querySelector<HTMLButtonElement>(
+              ".kanban-card-title > button",
+            ) ?? event.currentTarget,
+          );
+        }}
+      >
         <div className="kanban-card-title">
           <button
             type="button"
@@ -59,17 +81,32 @@ function Card({
           >
             {task.title}
           </button>
-          {task.canEdit && (
-            <button
-              type="button"
-              className="kanban-handle"
-              ref={handleRef}
-              disabled={locked}
-              aria-label={`${t.dragTask}: ${task.title}`}
-            >
-              <GripVertical size={17} />
-            </button>
-          )}
+          <div className="kanban-card-tools">
+            {task.canManage && !task.deletedAt && (
+              <button
+                type="button"
+                className="kanban-delete"
+                disabled={locked}
+                title={t.deleteTask}
+                aria-label={`${t.deleteTask}: ${task.title}`}
+                onClick={() => onDelete(task)}
+              >
+                <Trash2 size={16} />
+              </button>
+            )}
+            {task.canEdit && (
+              <button
+                type="button"
+                className="kanban-handle"
+                ref={handleRef}
+                disabled={locked}
+                title={t.dragTask}
+                aria-label={`${t.dragTask}: ${task.title}`}
+              >
+                <GripVertical size={17} />
+              </button>
+            )}
+          </div>
         </div>
         <div className="kanban-card-meta">
           <PriorityIndicator
@@ -80,9 +117,6 @@ function Card({
             <span className={task.overdue ? "task-overdue" : ""}>
               {displayDate(task.dueAt, locale)}
             </span>
-          )}
-          {task.blockedBy.length > 0 && (
-            <span className="task-overdue">{t.blockedByTasks}</span>
           )}
           {task.progress > 0 && <span>{task.progress}%</span>}
         </div>
@@ -99,6 +133,8 @@ function Card({
         {task.assignees.length > 0 && (
           <AvatarGroup
             names={task.assignees.map((a) => a.member.membership.user.name)}
+            users={task.assignees.map((a) => a.member.membership.user)}
+            workspaceId={task.workspaceId}
           />
         )}
         {actions}
@@ -144,6 +180,7 @@ export function KanbanBoard({
   t,
   onOpen,
   onMove,
+  onDelete,
   columns,
   onPage,
   onCreate,
@@ -166,6 +203,7 @@ export function KanbanBoard({
   locale: "vi" | "en";
   t: CoreText;
   onOpen: (id: string, opener: HTMLElement) => void;
+  onDelete: (task: TaskSummary) => void;
   onMove: (
     task: TaskSummary,
     status: WorkflowStatus,
@@ -181,10 +219,21 @@ export function KanbanBoard({
       sensors={[
         PointerSensor.configure({
           activatorElements: (source) => [source.element],
+          activationConstraints: (event, source) => {
+            const defaults = PointerSensor.defaults.activationConstraints;
+            const constraints =
+              typeof defaults === "function"
+                ? defaults(event, source)
+                : defaults;
+            // Mouse movement starts dragging; only touch keeps the hold delay.
+            return event.pointerType === "mouse"
+              ? constraints?.slice(-1)
+              : constraints;
+          },
           preventActivation: (event, source) => {
             if (
               event.target instanceof Element &&
-              event.target.closest(".kanban-card-title")
+              event.target.closest(".kanban-card-title > button:first-child")
             )
               return false;
             return (
@@ -297,6 +346,7 @@ export function KanbanBoard({
                   locale={locale}
                   t={t}
                   onOpen={onOpen}
+                  onDelete={onDelete}
                   actions={
                     task.canEdit && (
                       <div className="kanban-card-actions">

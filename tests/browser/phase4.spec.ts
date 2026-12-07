@@ -281,7 +281,9 @@ test.describe.serial("Phase 4 real Chromium", () => {
 
   test("in-app unread counts, mark read, mark all read and deadline worker", async () => {
     const queue = new Queue("taskflow-notifications", {
-      connection: { url: "redis://localhost:56379/14" },
+      connection: {
+        url: process.env.BROWSER_REDIS_URL ?? "redis://localhost:56379/14",
+      },
     });
     try {
       await queue.add("reminders", {});

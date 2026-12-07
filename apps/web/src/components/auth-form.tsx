@@ -54,7 +54,12 @@ export function AuthForm({
       await authenticate(
         isRegister ? "/auth/register" : "/auth/login",
         isRegister
-          ? values
+          ? {
+              email: values.email,
+              password: values.password,
+              name: values.name,
+              workspaceName: values.workspaceName,
+            }
           : { email: values.email, password: values.password },
       );
       if (onSuccess) onSuccess();
@@ -222,6 +227,35 @@ export function AuthForm({
             </button>
           </div>
           <small className="form-hint">{t.passwordHint}</small>
+          {isRegister && (
+            <>
+              <label htmlFor="confirmation">
+                {coreDictionary[locale].confirmPassword}
+              </label>
+              <input
+                id="confirmation"
+                type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
+                required
+                minLength={12}
+                maxLength={128}
+                aria-invalid={!!errors.confirmation}
+                aria-describedby={
+                  errors.confirmation ? "confirmation-error" : undefined
+                }
+                {...register("confirmation")}
+              />
+              {errors.confirmation && (
+                <span
+                  id="confirmation-error"
+                  className="field-error"
+                  role="alert"
+                >
+                  {coreDictionary[locale].passwordMismatch}
+                </span>
+              )}
+            </>
+          )}
           {error && (
             <p role="alert" className="error-message">
               {error}

@@ -169,6 +169,7 @@ async function run() {
     assert.ok(sessions.length > 0);
     assert.deepEqual(Object.keys(sessions[0]!).sort(), [
       "createdAt",
+      "current",
       "expiresAt",
       "id",
     ]);

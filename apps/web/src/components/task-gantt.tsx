@@ -1,6 +1,6 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { CoreText, message } from "@/lib/core-dictionary";
 import {
@@ -14,58 +14,6 @@ import { timelinePosition } from "@/lib/timeline";
 import { Button } from "./ui/button";
 
 const dayMs = 86400000;
-function GanttLinks({ items }: { items: TaskSummary[] }) {
-  const svg = useRef<SVGSVGElement>(null);
-  const [paths, setPaths] = useState<string[]>([]);
-  useEffect(() => {
-    const node = svg.current;
-    const table = node?.parentElement;
-    if (!node || !table) return;
-    function measure() {
-      const origin = node!.getBoundingClientRect();
-      const bars = new Map(
-        Array.from(
-          table!.querySelectorAll<HTMLElement>("[data-gantt-task]"),
-        ).map((bar) => [bar.dataset.ganttTask, bar.getBoundingClientRect()]),
-      );
-      const next: string[] = [];
-      for (const task of items) {
-        const target = bars.get(task.id);
-        if (!target) continue;
-        for (const id of task.dependencyIds) {
-          const source = bars.get(id);
-          if (!source) continue;
-          const x = source.right - origin.left;
-          const y = source.top + source.height / 2 - origin.top;
-          const tx = target.left - origin.left;
-          const ty = target.top + target.height / 2 - origin.top;
-          next.push(
-            `M ${x} ${y} H ${x + 8} V ${ty} H ${tx} M ${tx - 4} ${ty - 3} L ${tx} ${ty} L ${tx - 4} ${ty + 3}`,
-          );
-        }
-      }
-      setPaths(next);
-    }
-    const observer = new ResizeObserver(measure);
-    observer.observe(table);
-    for (const row of table.querySelectorAll("tr")) observer.observe(row);
-    measure();
-    return () => observer.disconnect();
-  }, [items]);
-  return (
-    <svg ref={svg} className="gantt-links" aria-hidden="true">
-      {paths.map((d, index) => (
-        <path
-          key={index}
-          d={d}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1"
-        />
-      ))}
-    </svg>
-  );
-}
 export function TaskGantt({
   project,
   base,
@@ -113,65 +61,7 @@ export function TaskGantt({
       return api<PageResult<TaskSummary>>(base + "?" + fallback);
     },
   });
-  const [treeState, setTreeState] = useState<{
-    key: string;
-    pages: Record<string, number>;
-  }>({ key: "", pages: {} });
-  const expanded = treeState.key === key ? treeState.pages : {};
-  const expandedIds = Object.keys(expanded);
-  const childQueries = useQueries({
-    queries: expandedIds.map((id) => {
-      const params = new URLSearchParams(query);
-      params.set("parentId", id);
-      params.set("page", String(expanded[id]));
-      params.set("pageSize", "20");
-      return {
-        queryKey: ["task-gantt", base, params.toString()],
-        queryFn: async () => {
-          const result = await api<PageResult<TaskSummary>>(
-            base + "?" + params,
-          );
-          const last = Math.max(1, Math.ceil(result.total / result.pageSize));
-          if (result.page <= last) return result;
-          params.set("page", String(last));
-          return api<PageResult<TaskSummary>>(base + "?" + params);
-        },
-      };
-    }),
-  });
-  const childResults = new Map(
-    expandedIds.map((id, index) => [id, childQueries[index]!]),
-  );
-  const loadedMap = new Map(
-    (tasks.data?.items ?? []).map((task) => [task.id, task]),
-  );
-  for (const result of childQueries) {
-    for (const task of result.data?.items ?? []) loadedMap.set(task.id, task);
-  }
-  const loaded = [...loadedMap.values()];
-  const byId = new Map(loaded.map((task) => [task.id, task]));
-  const children = new Map<string, TaskSummary[]>();
-  for (const task of loaded) {
-    if (task.parentId && byId.has(task.parentId)) {
-      children.set(task.parentId, [
-        ...(children.get(task.parentId) ?? []),
-        task,
-      ]);
-    }
-  }
-  for (const [id, result] of childResults) {
-    if (result.data) children.set(id, result.data.items);
-  }
-  const rows: { task: TaskSummary; depth: number }[] = [];
-  function append(task: TaskSummary, depth: number) {
-    rows.push({ task, depth });
-    if (expanded[task.id] && depth < 5) {
-      for (const child of children.get(task.id) ?? []) append(child, depth + 1);
-    }
-  }
-  for (const task of loaded) {
-    if (!task.parentId || !byId.has(task.parentId)) append(task, 0);
-  }
+  const rows = tasks.data?.items ?? [];
   const format = new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
@@ -324,7 +214,7 @@ export function TaskGantt({
                         </td>
                       </tr>
                     ))}
-                  {rows.map(({ task, depth }) => {
+                  {rows.map((task) => {
                     const from = task.startAt || task.dueAt;
                     const to = task.dueAt || task.startAt;
                     const left = from ? timelinePosition(from, start, days) : 0;
@@ -333,116 +223,13 @@ export function TaskGantt({
                       : 0;
                     return (
                       <tr key={task.id} className="gantt-task-row">
-                        <th
-                          scope="row"
-                          style={{ paddingInlineStart: 8 + depth * 14 }}
-                        >
-                          {task.subtaskTotal > 0 && (
-                            <button
-                              type="button"
-                              aria-expanded={!!expanded[task.id]}
-                              aria-label={`${t.subtasks}: ${task.title}`}
-                              onClick={() => {
-                                const pages = { ...expanded };
-                                if (pages[task.id]) delete pages[task.id];
-                                else pages[task.id] = 1;
-                                setTreeState({ key, pages });
-                              }}
-                            >
-                              {expanded[task.id] ? "▾" : "▸"}
-                            </button>
-                          )}
-                          {expanded[task.id] &&
-                            (() => {
-                              const result = childResults.get(task.id);
-                              if (result?.isPending)
-                                return <small role="status">{t.loading}</small>;
-                              if (result?.error)
-                                return (
-                                  <small role="alert">
-                                    {message(t, result.error)}{" "}
-                                    <button
-                                      type="button"
-                                      onClick={() => void result.refetch()}
-                                    >
-                                      {t.retry}
-                                    </button>
-                                  </small>
-                                );
-                              const data = result?.data;
-                              if (
-                                !data ||
-                                (data.page <= 1 && data.total <= data.pageSize)
-                              )
-                                return null;
-                              return (
-                                <div className="task-order">
-                                  <button
-                                    type="button"
-                                    disabled={data.page <= 1}
-                                    aria-label={`${t.previous}: ${task.title}`}
-                                    onClick={() =>
-                                      setTreeState({
-                                        key,
-                                        pages: {
-                                          ...expanded,
-                                          [task.id]: data.page - 1,
-                                        },
-                                      })
-                                    }
-                                  >
-                                    ←
-                                  </button>
-                                  <small>
-                                    {data.page} /{" "}
-                                    {Math.max(
-                                      1,
-                                      Math.ceil(data.total / data.pageSize),
-                                    )}
-                                  </small>
-                                  <button
-                                    type="button"
-                                    disabled={
-                                      data.page * data.pageSize >= data.total
-                                    }
-                                    aria-label={`${t.next}: ${task.title}`}
-                                    onClick={() =>
-                                      setTreeState({
-                                        key,
-                                        pages: {
-                                          ...expanded,
-                                          [task.id]: data.page + 1,
-                                        },
-                                      })
-                                    }
-                                  >
-                                    →
-                                  </button>
-                                </div>
-                              );
-                            })()}
-                          {depth === 0 && task.parent && (
-                            <small className="core-caption">
-                              ↳ {task.parent.title}
-                            </small>
-                          )}
+                        <th scope="row">
                           <button
                             type="button"
                             onClick={(e) => onOpen(task.id, e.currentTarget)}
                           >
                             {task.title}
                           </button>
-                          {task.dependencyIds?.map((id) => (
-                            <small key={id} className="core-caption">
-                              {t.predecessors}:{" "}
-                              {byId.get(id)?.title ?? t.outsideTimeline}
-                            </small>
-                          ))}
-                          {task.blockedBy.length > 0 && (
-                            <small className="core-caption">
-                              {t.blockedByTasks}
-                            </small>
-                          )}
                         </th>
                         <td>
                           <div className="gantt-track">
@@ -485,7 +272,6 @@ export function TaskGantt({
                   })}
                 </tbody>
               </table>
-              <GanttLinks items={rows.map(({ task }) => task)} />
             </div>
           </div>
           {!tasks.data.items.length && <p>{t.empty}</p>}

@@ -6,6 +6,8 @@ import { createApp } from "../src/app";
 import { parseEnv } from "../src/config";
 import { PrismaService } from "../src/prisma.service";
 import { hashToken, newToken } from "../src/security";
+import { EmailOutboxService } from "../src/email-outbox.service";
+import { NotificationService } from "../src/notification.service";
 import { EmailService, Mail } from "../src/email.service";
 config({ path: "../../.env", quiet: true });
 async function run() {
@@ -16,6 +18,8 @@ async function run() {
     throw new Error("Dedicated _test database required");
   const app = await createApp(env);
   await app.listen(0, "127.0.0.1");
+  await app.get(NotificationService).onModuleDestroy();
+  const emailOutbox = app.get(EmailOutboxService);
   const base = (await app.getUrl()) + "/api";
   const db = app.get(PrismaService);
   const users: string[] = [];
@@ -282,6 +286,7 @@ async function run() {
       delivery: "EMAIL",
     });
     assert.equal(emailInvite.status, 201);
+    await emailOutbox.deliver();
     assert.equal(sent.length, 1);
     assert.match(sent[0]!.text, /invitations#token=/);
     assert.equal((await emailInvite.text()).includes("#token="), false);
@@ -430,13 +435,8 @@ async function run() {
     ])
       assert.ok(actions.some((a) => a.action === action));
     mail.available = () => true;
-    mail.send = async (m) => {
-      const id = m.key.slice("invitation-".length);
-      assert.equal(
-        (await req(path + `/invitations/${id}/revoke`, owner.token, {})).status,
-        201,
-      );
-      return "mock-accepted-after-revoke";
+    mail.send = async () => {
+      throw new Error("Revoked invitations must not be sent");
     };
     const revokedDelivery = await req(path + "/invitations", owner.token, {
       email: `provider-${suffix}@example.test`,
@@ -444,10 +444,29 @@ async function run() {
       delivery: "EMAIL",
     });
     assert.equal(revokedDelivery.status, 201);
+    const queuedInvitation = (await revokedDelivery.json()) as {
+      id: string;
+      deliveryStatus: string;
+    };
+    assert.equal(queuedInvitation.deliveryStatus, "PENDING");
     assert.equal(
-      ((await revokedDelivery.json()) as { deliveryStatus: string })
-        .deliveryStatus,
-      "NO_LONGER_PENDING",
+      (
+        await req(
+          path + `/invitations/${queuedInvitation.id}/revoke`,
+          owner.token,
+          {},
+        )
+      ).status,
+      201,
+    );
+    await emailOutbox.deliver();
+    assert.equal(
+      (
+        await db.emailOutbox.findUniqueOrThrow({
+          where: { key: `invitation-${queuedInvitation.id}` },
+        })
+      ).status,
+      "FAILED",
     );
     mail.send = originalSend;
     mail.available = originalAvailable;

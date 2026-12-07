@@ -159,29 +159,34 @@ describe("email transport", () => {
       }),
     );
     expect(await email.send(mail)).toBe("mail-1");
-    expect(transport).toHaveBeenCalledWith(
-      "https://api.resend.com/emails",
-      expect.objectContaining({
-        headers: expect.objectContaining({ "Idempotency-Key": "stable-key" }),
-        body: JSON.stringify({
-          from: "qa@example.test",
-          to: [mail.to],
-          subject: mail.subject,
-          text: mail.text,
-        }),
-      }),
+    expect(transport.mock.calls[0]![0]).toBe("https://api.resend.com/emails");
+    const options = transport.mock.calls[0]![1]!;
+    expect(new Headers(options.headers).get("Idempotency-Key")).toBe(
+      "stable-key",
     );
+    expect(JSON.parse(options.body as string)).toEqual({
+      from: "TaskFlow <qa@example.test>",
+      to: [mail.to],
+      subject: mail.subject,
+      text: mail.text,
+    });
+    expect(options.signal).toBeInstanceOf(AbortSignal);
   });
   it.each([429, 500, 401, 200])(
     "redacts failed/malformed transport response %s",
     async (status) => {
       vi.stubGlobal(
         "fetch",
-        vi
-          .fn<typeof fetch>()
-          .mockResolvedValue(
-            new Response(JSON.stringify({ error: "secret" }), { status }),
+        vi.fn<typeof fetch>().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              name: "application_error",
+              statusCode: status,
+              message: "secret",
+            }),
+            { status },
           ),
+        ),
       );
       const email = new EmailService(
         parseEnv({

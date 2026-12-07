@@ -13,7 +13,10 @@ async function run(args, environment) {
       process.execPath,
       [cli, "test", "--output", `.test-build/browser-${randomUUID()}`, ...args],
       {
-        env: environment,
+        env: {
+          ...environment,
+          NEXT_BUILD_DIR: `.test-build/next-${randomUUID()}`,
+        },
         stdio: "inherit",
         windowsHide: true,
       },

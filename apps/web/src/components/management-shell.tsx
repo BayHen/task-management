@@ -49,6 +49,7 @@ import { PageResult, Project } from "@/lib/core-types";
 import { CoreDialog, Field } from "./core-form";
 import { RecentItems } from "./recent-items";
 import { SidebarProjects } from "./sidebar-projects";
+import { profileText, AccountProfile, AccountPreferences } from "@/lib/profile";
 export type Membership = {
   role: string;
   workspace: { id: string; name: string };
@@ -207,7 +208,9 @@ const preferencesHydrated = () => usePreferences.persist?.hasHydrated() ?? true;
 
 export function ApplicationFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  return pathname === "/dashboard" || pathname.startsWith("/workspaces") ? (
+  return pathname === "/dashboard" ||
+    pathname.startsWith("/workspaces") ||
+    pathname.startsWith("/profile") ? (
     <ApplicationShell>{children}</ApplicationShell>
   ) : (
     children
@@ -347,6 +350,52 @@ function ApplicationShell({ children }: { children: ReactNode }) {
     queryFn: () => api<{ id: string; name: string; email: string }>("/auth/me"),
     enabled: state === "ready",
   });
+  const profile = useQuery({
+    queryKey: ["profile"],
+    queryFn: () => api<AccountProfile>("/profile"),
+    enabled: state === "ready",
+    refetchInterval: 60000,
+  });
+  const profileClient = useQueryClient();
+  const [preferenceError, setPreferenceError] = useState("");
+  const [savingPreference, setSavingPreference] = useState(false);
+  async function saveHeaderPreference(change: Partial<AccountPreferences>) {
+    setPreferenceError("");
+    if (!profile.data) return;
+    setSavingPreference(true);
+    try {
+      const preferences = await api<AccountPreferences>(
+        "/profile/preferences",
+        {
+          ...profile.data.preferences,
+          locale: usePreferences.getState().locale,
+          theme: usePreferences.getState().theme,
+          ...change,
+        },
+        true,
+        "PATCH",
+      );
+      profileClient.setQueryData<AccountProfile>(["profile"], (old) =>
+        old ? { ...old, preferences, preferencesSaved: true } : old,
+      );
+    } catch (cause) {
+      setPreferenceError(message(t, cause));
+    } finally {
+      setSavingPreference(false);
+    }
+  }
+  useEffect(() => {
+    if (!profile.data?.preferencesSaved) return;
+    const { locale, theme } = profile.data.preferences;
+    usePreferences.setState({
+      locale,
+      theme,
+      dark:
+        theme === "system"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+          : theme === "dark",
+    });
+  }, [profile.data]);
   const workspaceId =
     routeWorkspace ||
     memberships.data?.find(
@@ -518,7 +567,11 @@ function ApplicationShell({ children }: { children: ReactNode }) {
         </nav>
         <div className="management-account">
           <div className="nav-user">
-            <Avatar name={me.data?.name ?? "TaskFlow"} />
+            <Avatar
+              name={me.data?.name ?? "TaskFlow"}
+              userId={me.data?.id}
+              own
+            />
             <span className="nav-label">{me.data?.name}</span>
           </div>
           <Button variant="ghost" onClick={signOut} aria-label={t.logout}>
@@ -594,12 +647,24 @@ function ApplicationShell({ children }: { children: ReactNode }) {
               variant="ghost"
               size="icon"
               aria-label={t.language}
-              onClick={() => setLocale(locale === "vi" ? "en" : "vi")}
+              disabled={savingPreference}
+              onClick={() => {
+                const next = locale === "vi" ? "en" : "vi";
+                setLocale(next);
+                void saveHeaderPreference({ locale: next });
+              }}
             >
               <Globe size={18} />
             </Button>
             <details
               className="account-menu"
+              onClick={(event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest("a")
+                )
+                  event.currentTarget.open = false;
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
                   event.currentTarget.open = false;
@@ -612,11 +677,33 @@ function ApplicationShell({ children }: { children: ReactNode }) {
               }}
             >
               <summary aria-label={ui.account}>
-                <Avatar name={me.data?.name ?? "TaskFlow"} />
+                <Avatar
+                  name={me.data?.name ?? "TaskFlow"}
+                  userId={me.data?.id}
+                  own
+                />
               </summary>
               <div>
                 <strong>{me.data?.name}</strong>
                 <small>{me.data?.email}</small>
+                {profile.data && (
+                  <small>
+                    {profileText[locale][profile.data.profile.availability]}
+                  </small>
+                )}
+                <Link href="/profile">{profileText[locale].profile}</Link>
+                <Link href="/profile/settings">
+                  {profileText[locale].settings}
+                </Link>
+                <Link href="/profile/preferences">
+                  {profileText[locale].preferences}
+                </Link>
+                <Link href="/profile/appearance">
+                  {profileText[locale].appearance}
+                </Link>
+                <Link href="/profile/security">
+                  {profileText[locale].security}
+                </Link>
                 {selected && (
                   <Link href={`/workspaces/${workspaceId}/settings`}>
                     {t.settings}
@@ -631,13 +718,19 @@ function ApplicationShell({ children }: { children: ReactNode }) {
               variant="ghost"
               size="icon"
               aria-label={t.theme}
-              onClick={toggleTheme}
+              disabled={savingPreference}
+              onClick={() => {
+                const theme = dark ? "light" : "dark";
+                toggleTheme();
+                void saveHeaderPreference({ theme });
+              }}
             >
               {dark ? <Sun size={18} /> : <Moon size={18} />}
             </Button>
           </div>
         </header>
         <main id="management-main" className="management-main">
+          {preferenceError && <p role="alert">{preferenceError}</p>}
           <Breadcrumbs
             items={[
               { label: ui.workspace, href: "/workspaces" },

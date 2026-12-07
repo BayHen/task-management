@@ -81,8 +81,20 @@ export function useRememberRecent(
 ) {
   const visit = useRecent((state) => state.visit);
   useEffect(() => {
-    if (name)
+    if (name) {
       visit({ owner: `${userId}:${wid}`, href, name, task, at: Date.now() });
+      const match = href.match(
+        /\/projects\/([0-9a-f-]{36})(?:\/tasks\/([0-9a-f-]{36}))?$/i,
+      );
+      if (match)
+        void api(`/workspaces/${wid}/profile-work/viewed`, {
+          projectId: match[1],
+          resourceId: task ? match[2] : match[1],
+          kind: task ? "task" : "project",
+        }).catch(() => {
+          /* Viewing remains usable if history is temporarily unavailable. */
+        });
+    }
   }, [name, userId, wid, href, task, visit]);
 }
 

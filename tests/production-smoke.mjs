@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdir, writeFile, unlink, readFile, rm } from "node:fs/promises";
 import { setDefaultCACertificates, getCACertificates } from "node:tls";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -156,6 +157,39 @@ try {
     memberToken = await register("Member");
   const wid = (await json("/workspaces", { token }))[0].workspace.id;
   const memberId = (await json("/auth/me", { token: memberToken })).id;
+  const { io } = createRequire(resolve("apps/api/package.json"))(
+    "socket.io-client",
+  );
+  const socket = io(base, {
+    path: "/api/realtime",
+    transports: ["websocket"],
+    auth: { token },
+    extraHeaders: { Origin: origin },
+    reconnection: false,
+    timeout: 10000,
+    ca: await readFile(resolve(certDir, "fullchain.pem")),
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      socket.once("connect", resolve);
+      socket.once("connect_error", reject);
+    });
+    assert.equal(
+      await socket
+        .timeout(10000)
+        .emitWithAck("subscribe", { workspaceId: wid }),
+      true,
+    );
+    assert.equal(
+      await socket
+        .timeout(10000)
+        .emitWithAck("subscribe", { workspaceId: randomUUID() }),
+      false,
+    );
+  } finally {
+    socket.disconnect();
+  }
+
   assert.match(wid, /^[a-f0-9-]{36}$/);
   assert.match(memberId, /^[a-f0-9-]{36}$/);
   execFileSync(

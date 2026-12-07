@@ -5,6 +5,9 @@ import { config } from "dotenv";
 import { createApp } from "../src/app";
 import { parseEnv } from "../src/config";
 import { PrismaService } from "../src/prisma.service";
+import { EmailOutboxService } from "../src/email-outbox.service";
+import { EmailDeliveryError } from "../src/email.service";
+import { NotificationService } from "../src/notification.service";
 import { RecoveryService } from "../src/recovery.service";
 import { AuthService } from "../src/auth.service";
 import { EmailService, Mail } from "../src/email.service";
@@ -23,6 +26,8 @@ async function run() {
     throw new Error("Dedicated _test database required");
   const app = await createApp(env);
   await app.listen(0, "127.0.0.1");
+  await app.get(NotificationService).onModuleDestroy();
+  const emailOutbox = app.get(EmailOutboxService);
   const base = (await app.getUrl()) + "/api",
     db = app.get(PrismaService),
     recovery = app.get(RecoveryService),
@@ -43,8 +48,15 @@ async function run() {
     sent.push(message);
     await blockedDelivery;
     acknowledged = true;
-    return "mock-provider-id";
+    return message.key;
   };
+  async function flush() {
+    for (let i = 0; i < 30; i++) {
+      if (!(await db.emailOutbox.count({ where: { status: "PENDING" } })))
+        break;
+      await emailOutbox.deliver();
+    }
+  }
   async function request(
     path: string,
     body?: unknown,
@@ -97,8 +109,10 @@ async function run() {
     });
     assert.deepEqual(await unknown.json(), result);
     assert.equal(acknowledged, false);
+    await db.emailOutbox.deleteMany({ where: { userId, resetId: null } });
+    const pending = emailOutbox.deliver();
     releaseDelivery();
-    await recovery.onModuleDestroy();
+    await pending;
     assert.equal(sent.length, 1);
     const link = sent[0]!.text.match(/https?:\/\/[^\s]+/)![0];
     assert.ok(link.startsWith(env.WEB_ORIGIN + "/reset-password#token="));
@@ -120,7 +134,7 @@ async function run() {
       data: { createdAt: new Date(Date.now() - 301000) },
     });
     await recovery.request({ email });
-    await recovery.onModuleDestroy();
+    await flush();
     assert.equal(sent.length, 2);
     assert.ok(
       (
@@ -201,11 +215,12 @@ async function run() {
       where: { userId },
       data: { createdAt: new Date(Date.now() - 301000) },
     });
+    await db.emailOutbox.deleteMany({ where: { userId, resetId: null } });
     mail.send = async () => {
-      throw new Error("Mock delivery failure");
+      throw new EmailDeliveryError(false);
     };
     assert.deepEqual(await recovery.request({ email }), result);
-    await recovery.onModuleDestroy();
+    await flush();
     const failed = await db.passwordResetToken.findFirstOrThrow({
       where: { userId },
       orderBy: { createdAt: "desc" },
@@ -236,7 +251,6 @@ async function run() {
     );
   } finally {
     releaseDelivery();
-    await recovery.onModuleDestroy();
     if (workspaceId) await db.workspace.delete({ where: { id: workspaceId } });
     if (userId) await db.user.delete({ where: { id: userId } });
     await app.close();

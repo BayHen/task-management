@@ -10,7 +10,7 @@ export const searchQuery = z.strictObject({
 });
 export type SearchHit = {
   id: string;
-  kind: "projects" | "tasks" | "subtasks" | "members" | "labels";
+  kind: "projects" | "tasks" | "members" | "labels";
   label: string;
   detail: string | null;
   href: string;
@@ -41,7 +41,7 @@ export class SearchService {
         '/workspaces/' || ${wid} || '/projects/' || p.id AS href, ${rank(projectName)} AS rank
         FROM projects p WHERE ${match(projectName)} > 0 ORDER BY rank, length(p.name), p.name, p.id LIMIT 6)
       UNION ALL
-      (SELECT t.id, CASE WHEN t."parentId" IS NULL THEN 'tasks' ELSE 'subtasks' END AS kind, t.title AS label, p.name AS detail,
+      (SELECT t.id, 'tasks' AS kind, t.title AS label, p.name AS detail,
         '/workspaces/' || ${wid} || '/projects/' || p.id || '/tasks/' || t.id AS href, ${rank(taskTitle)} AS rank
         FROM "Task" t JOIN projects p ON p.id = t."projectId"
         WHERE t."workspaceId" = ${wid}::uuid AND t."deletedAt" IS NULL AND ${match(taskTitle)} > 0

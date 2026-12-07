@@ -80,9 +80,14 @@ async function run() {
   const transport = globalThis.fetch;
   let sends = 0,
     failTransport = false;
+  const emailBodies: string[] = [];
   globalThis.fetch = async (input, init) => {
     if (String(input) !== "https://api.resend.com/emails")
       return transport(input, init);
+    const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+    if (key.startsWith("welcome-"))
+      return new Response(JSON.stringify({ id: key }));
+    emailBodies.push(String(init?.body));
     sends++;
     if (failTransport) throw new Error("Synthetic network failure");
     return new Response(JSON.stringify({ id: "mock-mail-id" }));
@@ -252,9 +257,14 @@ async function run() {
     assert.equal(delivery.status, "RETRY");
     assert.equal(delivery.attempts, 1);
     assert.ok(delivery.nextAttemptAt > new Date());
+    const originalBody = emailBodies.at(-1);
     await first.deliver();
     assert.equal(sends, 2, "backoff must prevent immediate retry");
     failTransport = false;
+    await db.user.update({
+      where: { id: recipient.id },
+      data: { preferences: { locale: "en" } },
+    });
     await db.notificationDelivery.update({
       where: deliveryWhere,
       data: {
@@ -267,8 +277,13 @@ async function run() {
     delivery = await db.notificationDelivery.findUniqueOrThrow({
       where: deliveryWhere,
     });
-    assert.equal(delivery.status, "DELIVERED");
+    assert.equal(delivery.status, "ACCEPTED");
     assert.equal(delivery.attempts, 2);
+    assert.equal(
+      emailBodies.at(-1),
+      originalBody,
+      "locale changes must not change a retried provider payload",
+    );
     failTransport = true;
     await queue("PREFERENCE_REVOKED");
     await first.deliver();

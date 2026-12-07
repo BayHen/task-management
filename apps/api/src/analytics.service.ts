@@ -24,7 +24,6 @@ export type AnalyticsSnapshot = {
   estimatedMinutes: number | null;
   missingEstimates: number;
   completedWithDeadline: number;
-  dependencyConflicts: number;
   milestones: {
     id: string;
     name: string;
@@ -35,7 +34,7 @@ export type AnalyticsSnapshot = {
   milestoneCount: number;
   completedMilestones: number;
   onTime: number;
-  status: Distribution[];
+  status: (Distribution & { color: string })[];
   priority: Distribution[];
   trends: { day: string; count: number }[];
   progress: {
@@ -88,7 +87,7 @@ export class AnalyticsService {
         COUNT(*) FILTER (WHERE "completedAt" IS NOT NULL AND "dueAt" IS NOT NULL)::int AS "completedWithDeadline",
         COUNT(*) FILTER (WHERE "completedAt" IS NOT NULL AND ("completedAt" + interval '7 hours')::date <= ("dueAt" + interval '7 hours')::date)::int AS "onTime",
         COALESCE((SELECT jsonb_agg(row_to_json(s)) FROM (
-          SELECT ws.name, s.count FROM (
+          SELECT ws.name, ws.color, s.count FROM (
             SELECT "workflowStatusId", COUNT(*)::int AS count FROM tasks GROUP BY "workflowStatusId"
           ) s JOIN "ProjectTaskStatus" ws ON ws.id = s."workflowStatusId" ORDER BY ws.name, ws.id
         ) s), '[]') AS status,
@@ -129,13 +128,6 @@ export class AnalyticsService {
             ${from && to ? Prisma.sql`AND a."createdAt" >= ${from} AND a."createdAt" < ${to}` : Prisma.empty}
           ORDER BY a."createdAt" DESC, a.id DESC LIMIT 8
         ) s), '[]') AS activity,
-        (SELECT COUNT(*)::int FROM "TaskDependency" d
-          JOIN tasks s ON s.id = d."successorId"
-          JOIN "Task" predecessor ON predecessor.id = d."predecessorId" AND predecessor."workspaceId" = s."workspaceId" AND predecessor."projectId" = s."projectId"
-          WHERE predecessor."deletedAt" IS NULL AND (
-            (s.status IN ('IN_PROGRESS', 'IN_REVIEW', 'DONE') AND predecessor."completedAt" IS NULL)
-            OR (s."startAt" IS NOT NULL AND predecessor."dueAt" > s."startAt")
-          )) AS "dependencyConflicts",
         (SELECT COUNT(*)::int FROM "Milestone" m JOIN projects p ON p.id = m."projectId"
           WHERE ${from && to ? Prisma.sql`m."dueAt" >= ${from} AND m."dueAt" < ${to}` : Prisma.sql`true`}) AS "milestoneCount",
         (SELECT COUNT(*)::int FROM "Milestone" m JOIN projects p ON p.id = m."projectId"

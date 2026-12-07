@@ -16,7 +16,7 @@ export function AnalyticsChart({
   data,
   kind,
 }: {
-  data: { name: string; count: number }[];
+  data: { name: string; count: number; fill?: string }[];
   kind: "bar" | "line" | "donut";
 }) {
   return (

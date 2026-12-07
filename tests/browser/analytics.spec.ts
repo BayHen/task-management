@@ -76,6 +76,9 @@ test("analytics filters, project navigation, accessible data, VI/EN, mobile and 
     await page.goto("/dashboard");
     const analytics = page.locator(".analytics-dashboard");
     await expect(analytics.locator(".analytics-stats")).toBeVisible();
+    await expect(
+      analytics.locator(".recharts-pie-sector path"),
+    ).toHaveAttribute("fill", "#64748b");
     await expect(analytics.locator("#activity")).toHaveCount(0);
     const statInset = await analytics
       .locator(".analytics-stats")

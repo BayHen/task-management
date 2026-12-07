@@ -1,12 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as advanced from "./domain-input";
 import {
-  validateParent,
-  validateDependency,
-  validateFinishToStart,
-  validateTaskSchedule,
-} from "./task-graph";
-import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -34,6 +28,17 @@ import {
   version,
 } from "./domain-input";
 const options = { maxWait: 10000, timeout: 15000 };
+const kanbanRetentionMs = 7 * 86400000;
+export function hiddenFromKanban(
+  task: { status: string; completedAt: Date | null },
+  now = Date.now(),
+) {
+  return (
+    task.status === "DONE" &&
+    task.completedAt !== null &&
+    task.completedAt.getTime() <= now - kanbanRetentionMs
+  );
+}
 const include = {
   assignees: {
     select: {
@@ -52,54 +57,12 @@ const include = {
   },
   workflowStatus: true,
   labels: { include: { label: true }, orderBy: { labelId: "asc" } },
-  checklists: {
-    include: { items: { orderBy: [{ position: "asc" }, { id: "asc" }] } },
-    orderBy: [{ position: "asc" }, { id: "asc" }],
-  },
-  parent: { select: { id: true, title: true, status: true, deletedAt: true } },
   _count: {
     select: {
-      children: { where: { deletedAt: null } },
       comments: { where: { deletedAt: null } },
       attachments: { where: { deletedAt: null, status: "READY" } },
     },
   },
-  predecessors: {
-    include: {
-      predecessor: {
-        select: {
-          id: true,
-          title: true,
-          status: true,
-          startAt: true,
-          dueAt: true,
-          completedAt: true,
-        },
-      },
-    },
-  },
-  successors: {
-    include: {
-      successor: {
-        select: {
-          id: true,
-          title: true,
-          status: true,
-          startAt: true,
-          dueAt: true,
-          completedAt: true,
-        },
-      },
-    },
-  },
-} satisfies Prisma.TaskInclude;
-const listInclude = {
-  ...include,
-  checklists: { select: { items: { select: { completedAt: true } } } },
-  predecessors: {
-    select: { predecessor: { select: { id: true, completedAt: true } } },
-  },
-  successors: false,
 } satisfies Prisma.TaskInclude;
 type TaskRecord = Prisma.TaskGetPayload<{ include: typeof include }>;
 @Injectable()
@@ -239,52 +202,13 @@ export class TaskService {
       throw new ConflictException("Ordering capacity reached");
     return position;
   }
-  private dto<
-    T extends Pick<
-      TaskRecord,
-      "parent" | "_count" | "status" | "deletedAt" | "completedAt" | "dueAt"
-    > & {
-      checklists: { items: { completedAt: Date | null }[] }[];
-      predecessors: { predecessor: { id: string; completedAt: Date | null } }[];
-    },
-  >(task: T, subtasksDone = 0) {
-    const items = task.checklists.flatMap((c) => c.items),
-      completed = items.filter((i) => i.completedAt).length;
-    const checklistProgress = items.length
-      ? Math.round((completed / items.length) * 100)
-      : 0;
-    const subtaskProgress = task._count.children
-      ? Math.round((subtasksDone / task._count.children) * 100)
-      : 0;
-    const parent =
-      task.parent && !task.parent.deletedAt
-        ? {
-            id: task.parent.id,
-            title: task.parent.title,
-            status: task.parent.status,
-          }
-        : null;
+  private dto(task: TaskRecord) {
     return {
       ...task,
-      parent,
-      checklistTotal: items.length,
-      checklistCompleted: completed,
-      checklistProgress,
-      subtaskTotal: task._count.children,
+      hiddenFromKanban: hiddenFromKanban(task),
       commentCount: task._count.comments,
       attachmentCount: task._count.attachments,
-      subtaskCompleted: subtasksDone,
-      subtaskProgress,
-      progress:
-        task.status === "DONE"
-          ? 100
-          : items.length
-            ? checklistProgress
-            : subtaskProgress,
-      dependencyIds: task.predecessors.map((edge) => edge.predecessor.id),
-      blockedBy: task.predecessors
-        .filter((e) => !e.predecessor.completedAt)
-        .map((e) => e.predecessor.id),
+      progress: task.status === "DONE" ? 100 : 0,
       overdue:
         !task.completedAt &&
         !task.deletedAt &&
@@ -317,16 +241,7 @@ export class TaskService {
     };
   }
   private async result(tx: Transaction, task: TaskRecord, uid: string) {
-    const [done, membership, member] = await Promise.all([
-      tx.task.count({
-        where: {
-          workspaceId: task.workspaceId,
-          projectId: task.projectId,
-          parentId: task.id,
-          deletedAt: null,
-          completedAt: { not: null },
-        },
-      }),
+    const [membership, member] = await Promise.all([
       this.policy.workspace(tx, task.workspaceId, uid),
       tx.projectMember.findFirst({
         where: {
@@ -338,7 +253,7 @@ export class TaskService {
       }),
     ]);
     return {
-      ...this.dto(task, done),
+      ...this.dto(task),
       ...this.capabilities(task, uid, membership.role, !!member),
     };
   }
@@ -391,9 +306,6 @@ export class TaskService {
         ...(q.labelId
           ? { labels: { some: { labelId: q.labelId, workspaceId: wid } } }
           : {}),
-        ...(q.parentId
-          ? { parentId: q.parentId === "root" ? null : q.parentId }
-          : {}),
         ...(q.effortMin !== undefined || q.effortMax !== undefined
           ? {
               estimatedMinutes: {
@@ -437,6 +349,18 @@ export class TaskService {
           { startAt: null, dueAt: null },
         ];
       }
+      if (q.board === "true") {
+        where.AND = [
+          ...[where.AND ?? []].flat(),
+          {
+            OR: [
+              { status: { not: "DONE" } },
+              { completedAt: null },
+              { completedAt: { gt: new Date(Date.now() - kanbanRetentionMs) } },
+            ],
+          },
+        ];
+      }
       if (calendarFrom && calendarTo) {
         where.AND = [
           ...[where.AND ?? []].flat(),
@@ -468,7 +392,7 @@ export class TaskService {
       const [items, total, counts] = await Promise.all([
         tx.task.findMany({
           where,
-          include: listInclude,
+          include,
           orderBy:
             q.sort === "position"
               ? [
@@ -507,36 +431,18 @@ export class TaskService {
               ),
             ),
       ]);
-      const ids = items.map((t) => t.id);
-      const [doneRows, memberRows] = await Promise.all([
-        tx.task.groupBy({
-          by: ["parentId"],
-          where: {
-            workspaceId: wid,
-            parentId: { in: ids },
-            deletedAt: null,
-            completedAt: { not: null },
-          },
-          _count: true,
-        }),
-        tx.projectMember.findMany({
-          where: {
-            workspaceId: wid,
-            userId: uid,
-            projectId: { in: [...new Set(items.map((t) => t.projectId))] },
-          },
-          select: { projectId: true },
-        }),
-      ]);
-      const doneByParent = new Map(
-        doneRows.map((row) => [row.parentId, row._count]),
-      );
+      const memberRows = await tx.projectMember.findMany({
+        where: {
+          workspaceId: wid,
+          userId: uid,
+          projectId: { in: [...new Set(items.map((t) => t.projectId))] },
+        },
+        select: { projectId: true },
+      });
       const memberProjects = new Set(memberRows.map((m) => m.projectId));
       return {
         items: items.map((t) => ({
-          ...this.dto(t, doneByParent.get(t.id) ?? 0),
-          checklists: undefined,
-          predecessors: undefined,
+          ...this.dto(t),
           ...this.capabilities(
             t,
             uid,
@@ -579,8 +485,6 @@ export class TaskService {
       await this.validateAssignees(tx, wid, pid, data.assigneeIds);
       const { assigneeIds, workflowStatusId, ...fields } = data;
       const id = randomUUID();
-      if (fields.parentId)
-        await validateParent(tx, wid, pid, id, fields.parentId);
       const workflow = await this.workflow(
         tx,
         wid,
@@ -608,11 +512,6 @@ export class TaskService {
           userId,
         })),
       });
-      if (fields.parentId)
-        await tx.task.update({
-          where: { id: fields.parentId, workspaceId: wid, projectId: pid },
-          data: { version: { increment: 1 } },
-        });
       await this.audit(tx, wid, pid, uid, "task.created", task.id);
       for (const recipientId of assigneeIds)
         await queueNotification(tx, {
@@ -639,31 +538,11 @@ export class TaskService {
         data.startAt === undefined ? task.startAt : data.startAt,
         data.dueAt === undefined ? task.dueAt : data.dueAt,
       );
-      await validateTaskSchedule(tx, wid, pid, tid, { ...task, ...data });
       const result = await tx.task.update({
         where: { id: tid, workspaceId: wid, projectId: pid },
         data: { ...data, version: { increment: 1 } },
         include,
       });
-      if (
-        data.title !== undefined ||
-        data.startAt !== undefined ||
-        data.dueAt !== undefined
-      ) {
-        await tx.task.updateMany({
-          where: {
-            workspaceId: wid,
-            projectId: pid,
-            id: {
-              in: [
-                ...result.predecessors.map((edge) => edge.predecessor.id),
-                ...result.successors.map((edge) => edge.successor.id),
-              ],
-            },
-          },
-          data: { version: { increment: 1 } },
-        });
-      }
       await this.audit(tx, wid, pid, uid, "task.updated", tid, {
         ...(data.priority !== undefined && data.priority !== task.priority
           ? { priority: [task.priority, data.priority] }
@@ -709,13 +588,6 @@ export class TaskService {
         data.workflowStatusId ??
           (data.status === task.status ? task.workflowStatusId : undefined),
       );
-      const completedAt =
-        data.status === "DONE" ? (task.completedAt ?? new Date()) : null;
-      await validateTaskSchedule(tx, wid, pid, tid, {
-        ...task,
-        status: data.status,
-        completedAt,
-      });
       if ((data.status === "DONE" || task.status === "DONE") && !manager)
         throw new ForbiddenException();
       const result = await tx.task.update({
@@ -733,26 +605,6 @@ export class TaskService {
         },
         include,
       });
-      if (task.parentId)
-        await tx.task.update({
-          where: { id: task.parentId, workspaceId: wid, projectId: pid },
-          data: { version: { increment: 1 } },
-        });
-      if (task.status !== data.status) {
-        await tx.task.updateMany({
-          where: {
-            workspaceId: wid,
-            projectId: pid,
-            id: {
-              in: [
-                ...result.predecessors.map((edge) => edge.predecessor.id),
-                ...result.successors.map((edge) => edge.successor.id),
-              ],
-            },
-          },
-          data: { version: { increment: 1 } },
-        });
-      }
       if (data.beforeId) {
         await this.placeTask(
           tx,
@@ -920,22 +772,6 @@ export class TaskService {
       );
       if (restore ? !task.deletedAt : !!task.deletedAt)
         throw new ConflictException();
-      if (
-        !restore &&
-        (task._count.children ||
-          task.predecessors.length ||
-          task.successors.length)
-      )
-        throw new ConflictException(
-          "Resolve task relationships before deleting",
-        );
-      if (restore && task.parentId)
-        await validateParent(tx, wid, pid, tid, task.parentId);
-      if (task.parentId)
-        await tx.task.update({
-          where: { id: task.parentId, workspaceId: wid, projectId: pid },
-          data: { version: { increment: 1 } },
-        });
       const result = await tx.task.update({
         where: { id: tid, projectId: pid, workspaceId: wid },
         data: {
@@ -1085,18 +921,9 @@ export class TaskService {
         true,
       );
       await this.policy.project(tx, wid, data.projectId, uid, true);
-      if (
-        task.parentId ||
-        task.predecessors.length ||
-        task.successors.length ||
-        task.labels.length ||
-        task.checklists.length ||
-        (await tx.task.count({
-          where: { workspaceId: wid, projectId: pid, parentId: tid },
-        }))
-      )
+      if (task.labels.length)
         throw new ConflictException(
-          "Project-scoped relationships prevent moving this task",
+          "Project-scoped labels prevent moving this task",
         );
       const workflow = await this.workflow(
         tx,
@@ -1190,41 +1017,6 @@ export class TaskService {
       return this.result(tx, updated, uid);
     }, options);
   }
-  reparent(wid: string, pid: string, tid: string, uid: string, body: unknown) {
-    const data = input(advanced.taskParent, body);
-    return this.mutateRelations(
-      wid,
-      pid,
-      tid,
-      uid,
-      data.version,
-      true,
-      "task.parent_changed",
-      async (tx, task) => {
-        await validateParent(tx, wid, pid, tid, data.parentId);
-        await tx.task.update({
-          where: { id: tid, workspaceId: wid, projectId: pid },
-          data: { parentId: data.parentId },
-        });
-        await tx.task.updateMany({
-          where: {
-            workspaceId: wid,
-            projectId: pid,
-            id: {
-              in: [
-                ...new Set(
-                  [task.parentId, data.parentId].filter(
-                    (id): id is string => !!id,
-                  ),
-                ),
-              ],
-            },
-          },
-          data: { version: { increment: 1 } },
-        });
-      },
-    );
-  }
   setLabels(wid: string, pid: string, tid: string, uid: string, body: unknown) {
     const data = input(advanced.taskLabels, body);
     return this.mutateRelations(
@@ -1257,289 +1049,6 @@ export class TaskService {
             workspaceId: wid,
           })),
         });
-      },
-    );
-  }
-  dependency(
-    wid: string,
-    pid: string,
-    tid: string,
-    uid: string,
-    body: unknown,
-    remove = false,
-  ) {
-    const data = input(advanced.taskDependency, body);
-    return this.mutateRelations(
-      wid,
-      pid,
-      tid,
-      uid,
-      data.version,
-      true,
-      remove ? "task.dependency_removed" : "task.dependency_added",
-      async (tx, task) => {
-        const { task: predecessor } = await this.task(
-          tx,
-          wid,
-          pid,
-          data.predecessorId,
-          uid,
-        );
-        if (remove) {
-          const deleted = await tx.taskDependency.deleteMany({
-            where: {
-              workspaceId: wid,
-              projectId: pid,
-              predecessorId: data.predecessorId,
-              successorId: tid,
-            },
-          });
-          if (!deleted.count) throw new NotFoundException();
-        } else {
-          if (
-            task.predecessors.length >= 100 ||
-            predecessor.successors.length >= 100
-          )
-            throw new ConflictException("Dependency capacity reached");
-          await validateDependency(tx, wid, pid, data.predecessorId, tid);
-          validateFinishToStart(predecessor, task);
-          if (
-            task.predecessors.some(
-              (edge) => edge.predecessorId === data.predecessorId,
-            )
-          )
-            throw new ConflictException("Dependency exists");
-          await tx.taskDependency.create({
-            data: {
-              workspaceId: wid,
-              projectId: pid,
-              predecessorId: data.predecessorId,
-              successorId: tid,
-            },
-          });
-        }
-        await tx.task.update({
-          where: { id: data.predecessorId, workspaceId: wid, projectId: pid },
-          data: { version: { increment: 1 } },
-        });
-      },
-    );
-  }
-  createChecklist(
-    wid: string,
-    pid: string,
-    tid: string,
-    uid: string,
-    body: unknown,
-  ) {
-    const data = input(advanced.checklistCreate, body);
-    return this.mutateRelations(
-      wid,
-      pid,
-      tid,
-      uid,
-      data.version,
-      false,
-      "task.checklist_created",
-      async (tx, task) => {
-        if (task.checklists.length >= 10)
-          throw new ConflictException("Checklist capacity reached");
-        await tx.checklist.create({
-          data: {
-            workspaceId: wid,
-            projectId: pid,
-            taskId: tid,
-            name: data.name,
-            position:
-              Math.max(-1024, ...task.checklists.map((c) => c.position)) + 1024,
-          },
-        });
-      },
-    );
-  }
-  editChecklist(
-    wid: string,
-    pid: string,
-    tid: string,
-    cid: string,
-    uid: string,
-    body: unknown,
-    remove = false,
-  ) {
-    const data = remove
-      ? input(z.object({ version }).strict(), body)
-      : input(advanced.checklistEdit, body);
-    return this.mutateRelations(
-      wid,
-      pid,
-      tid,
-      uid,
-      data.version,
-      false,
-      remove ? "task.checklist_removed" : "task.checklist_updated",
-      async (tx, task) => {
-        if (!task.checklists.some((c) => c.id === cid))
-          throw new NotFoundException();
-        const where = {
-          id: cid,
-          workspaceId: wid,
-          projectId: pid,
-          taskId: tid,
-        };
-        if (remove) await tx.checklist.delete({ where });
-        else {
-          const { version: _, ...fields } = input(advanced.checklistEdit, body);
-          void _;
-          await tx.checklist.update({ where, data: fields });
-        }
-      },
-    );
-  }
-  createChecklistItem(
-    wid: string,
-    pid: string,
-    tid: string,
-    cid: string,
-    uid: string,
-    body: unknown,
-  ) {
-    const data = input(advanced.checklistItemCreate, body);
-    return this.mutateRelations(
-      wid,
-      pid,
-      tid,
-      uid,
-      data.version,
-      false,
-      "task.checklist_item_created",
-      async (tx, task) => {
-        const checklist = task.checklists.find((c) => c.id === cid);
-        if (!checklist) throw new NotFoundException();
-        // Bound detail payloads across all checklists, including task table pages.
-        if (task.checklists.reduce((n, c) => n + c.items.length, 0) >= 100)
-          throw new ConflictException("Checklist item capacity reached");
-        await tx.checklistItem.create({
-          data: {
-            workspaceId: wid,
-            projectId: pid,
-            taskId: tid,
-            checklistId: cid,
-            text: data.text,
-            position:
-              Math.max(-1024, ...checklist.items.map((i) => i.position)) + 1024,
-          },
-        });
-      },
-    );
-  }
-  editChecklistItem(
-    wid: string,
-    pid: string,
-    tid: string,
-    cid: string,
-    iid: string,
-    uid: string,
-    body: unknown,
-    remove = false,
-  ) {
-    const expected = input(z.object({ version }).passthrough(), body).version;
-    const data = remove
-      ? input(z.object({ version }).strict(), body)
-      : input(advanced.checklistItemEdit, body);
-    return this.mutateRelations(
-      wid,
-      pid,
-      tid,
-      uid,
-      expected,
-      false,
-      remove ? "task.checklist_item_removed" : "task.checklist_item_updated",
-      async (tx, task) => {
-        const item = task.checklists
-          .find((c) => c.id === cid)
-          ?.items.find((i) => i.id === iid);
-        if (!item) throw new NotFoundException();
-        const where = {
-          id: iid,
-          workspaceId: wid,
-          projectId: pid,
-          taskId: tid,
-          checklistId: cid,
-        };
-        if (remove) await tx.checklistItem.delete({ where });
-        else {
-          const update = input(advanced.checklistItemEdit, data);
-          await tx.checklistItem.update({
-            where,
-            data: {
-              ...(update.text !== undefined ? { text: update.text } : {}),
-              ...(update.position !== undefined
-                ? { position: update.position }
-                : {}),
-              ...(update.completed !== undefined
-                ? {
-                    completedAt: update.completed
-                      ? (item.completedAt ?? new Date())
-                      : null,
-                  }
-                : {}),
-            },
-          });
-        }
-      },
-    );
-  }
-  reorderChecklist(
-    wid: string,
-    pid: string,
-    tid: string,
-    cid: string,
-    uid: string,
-    body: unknown,
-    iid?: string,
-  ) {
-    const data = input(advanced.taskOrder, body);
-    return this.mutateRelations(
-      wid,
-      pid,
-      tid,
-      uid,
-      data.version,
-      false,
-      "task.checklist_reordered",
-      async (tx, task) => {
-        const list = iid
-          ? task.checklists.find((c) => c.id === cid)?.items
-          : task.checklists;
-        if (!list) throw new NotFoundException();
-        const moving = iid ?? cid,
-          anchor = data.beforeId ?? data.afterId!;
-        if (
-          moving === anchor ||
-          !list.some((x) => x.id === moving) ||
-          !list.some((x) => x.id === anchor)
-        )
-          throw new BadRequestException("Invalid checklist ordering anchor");
-        const ids = list.map((x) => x.id).filter((id) => id !== moving);
-        ids.splice(ids.indexOf(anchor) + (data.beforeId ? 0 : 1), 0, moving);
-        for (let index = 0; index < ids.length; index++) {
-          const where = {
-            id: ids[index]!,
-            workspaceId: wid,
-            projectId: pid,
-            taskId: tid,
-          };
-          if (iid)
-            await tx.checklistItem.update({
-              where: { ...where, checklistId: cid },
-              data: { position: index * 1024 },
-            });
-          else
-            await tx.checklist.update({
-              where,
-              data: { position: index * 1024 },
-            });
-        }
       },
     );
   }

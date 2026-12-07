@@ -33,6 +33,8 @@ export function ProjectHeader({
               {project.completedCount}/{project.taskCount} {t.taskCount}
             </span>
             <AvatarGroup
+              users={project.members.map((member) => member.membership.user)}
+              workspaceId={project.workspaceId}
               names={project.members.map(
                 (member) => member.membership.user.name,
               )}

@@ -30,6 +30,9 @@ import {
 import { WorkspaceService } from "./workspace.service";
 import { PermissionService } from "./permission.service";
 import { EmailService } from "./email.service";
+import { EmailOutboxService } from "./email-outbox.service";
+import { ResendWebhookController } from "./email-webhook.controller";
+import { raw } from "express";
 import { ProjectController } from "./project.controller";
 import { ProjectService } from "./project.service";
 import { TaskController, MyTasksController } from "./task.controller";
@@ -64,6 +67,13 @@ import {
 } from "./rate-limit.storage";
 import { OperationsService } from "./operations.service";
 import { randomUUID } from "node:crypto";
+import {
+  ProfileController,
+  MemberProfileController,
+} from "./profile.controller";
+import { ProfileService } from "./profile.service";
+import { ProfileWorkService } from "./profile-work.service";
+import { ProfileWorkController } from "./profile-work.controller";
 export async function createApp(env: Env) {
   const rateJwt = new JwtService();
   @Module({
@@ -101,6 +111,10 @@ export async function createApp(env: Env) {
       }),
     ],
     controllers: [
+      ResendWebhookController,
+      ProfileController,
+      ProfileWorkController,
+      MemberProfileController,
       SearchController,
       ReportController,
       WorkloadController,
@@ -123,6 +137,9 @@ export async function createApp(env: Env) {
       InvitationController,
     ],
     providers: [
+      EmailOutboxService,
+      ProfileService,
+      ProfileWorkService,
       OperationsService,
       SearchService,
       ReportService,
@@ -171,6 +188,10 @@ export async function createApp(env: Env) {
     next();
   });
   app.use(helmet());
+  app.use(
+    "/api/webhooks/resend",
+    raw({ type: "application/json", limit: "32kb" }),
+  );
   app.use(json({ limit: "32kb" }));
   app.use(cookieParser());
   app.enableCors({

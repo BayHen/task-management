@@ -11,6 +11,8 @@ import * as argon2 from "argon2";
 import { randomUUID } from "node:crypto";
 import { PrismaService } from "./prisma.service";
 import { ENV, Env } from "./config";
+import { EmailOutboxService } from "./email-outbox.service";
+import { transactionalMail, emailLocale } from "./email-templates";
 import { credentials, registration, hashToken, newToken } from "./security";
 
 @Injectable()
@@ -19,6 +21,7 @@ export class AuthService {
     private readonly db: PrismaService,
     private readonly jwt: JwtService,
     @Inject(ENV) private readonly env: Env,
+    private readonly emailOutbox: EmailOutboxService,
   ) {}
   private async issue(session: Session, refreshToken: string) {
     const accessToken = await this.jwt.signAsync(
@@ -82,6 +85,18 @@ export class AuthService {
             action: "workspace.created",
           },
         });
+        await this.emailOutbox.enqueue(
+          tx,
+          transactionalMail(
+            this.env,
+            "welcome",
+            emailLocale(user.preferences),
+            user.email,
+            `${this.env.WEB_ORIGIN}/dashboard`,
+            `welcome-${user.id}`,
+          ),
+          { userId: user.id },
+        );
         return user;
       });
       return this.createSession(user.id, user.passwordHash);
@@ -157,6 +172,18 @@ export class AuthService {
                 action: "workspace.created",
               },
             });
+            await this.emailOutbox.enqueue(
+              tx,
+              transactionalMail(
+                this.env,
+                "welcome",
+                emailLocale(user.preferences),
+                user.email,
+                `${this.env.WEB_ORIGIN}/dashboard`,
+                `welcome-${user.id}`,
+              ),
+              { userId: user.id },
+            );
           }
           await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id}::uuid FOR UPDATE`;
           return tx.session.create({

@@ -1,4 +1,5 @@
 import { defaultTaskStatuses } from "./task-workflow";
+import { queueNotification } from "./notification.service";
 import {
   BadRequestException,
   ConflictException,
@@ -234,6 +235,18 @@ export class ProjectService {
         data: { ...data, version: { increment: 1 } },
       });
       await this.audit(tx, wid, pid, uid, "project.updated");
+      const recipients = await tx.projectMember.findMany({
+        where: { projectId: pid, workspaceId: wid },
+        select: { userId: true },
+      });
+      for (const recipient of recipients)
+        await queueNotification(tx, {
+          workspaceId: wid,
+          projectId: pid,
+          actorId: uid,
+          recipientId: recipient.userId,
+          kind: "PROJECT_UPDATED",
+        });
       return result;
     }, options);
   }

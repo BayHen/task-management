@@ -3,6 +3,7 @@ import Script from "next/script";
 import "@fontsource-variable/manrope";
 import "./globals.css";
 import "./enterprise.css";
+import "./profile.css";
 import { Providers } from "@/components/providers";
 export const metadata: Metadata = {
   title: "TaskFlow | Your work, in focus",

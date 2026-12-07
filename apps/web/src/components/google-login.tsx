@@ -108,6 +108,7 @@ export function GoogleLogin({
     ).google?.accounts.id;
     if (!google) return;
     let active = true;
+    let observer: ResizeObserver | undefined;
     api<{ nonce: string }>("/auth/google/challenge", {})
       .then(({ nonce }) => {
         if (!active || !host.current) return;
@@ -145,14 +146,23 @@ export function GoogleLogin({
               });
           },
         });
-        host.current.replaceChildren();
-        google.renderButton(host.current, {
-          theme: dark ? "filled_black" : "outline",
-          size: "large",
-          text: "continue_with",
-          locale,
-          width: Math.min(360, host.current.clientWidth || 280),
-        });
+        const renderButton = () => {
+          if (!host.current || !active) return;
+          host.current.replaceChildren();
+          google.renderButton(host.current, {
+            theme: dark ? "filled_black" : "outline",
+            size: "large",
+            text: "continue_with",
+            locale,
+            width: Math.min(
+              400,
+              host.current.parentElement?.clientWidth || 280,
+            ),
+          });
+        };
+        renderButton();
+        observer = new ResizeObserver(renderButton);
+        observer.observe(host.current.parentElement!);
         setReadyFor(renderKey);
       })
       .catch(() => {
@@ -160,6 +170,7 @@ export function GoogleLogin({
       });
     return () => {
       active = false;
+      observer?.disconnect();
       google.cancel();
     };
   }, [

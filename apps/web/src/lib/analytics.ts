@@ -1,5 +1,4 @@
 export type Analytics = {
-  dependencyConflicts: number;
   remaining: number;
   milestoneCount: number;
   completedMilestones: number;
@@ -23,7 +22,7 @@ export type Analytics = {
   onTimeRate: number | null;
   estimatedMinutes: number | null;
   missingEstimates: number;
-  status: { name: string; count: number }[];
+  status: { name: string; count: number; color: string }[];
   priority: { name: string; count: number }[];
   trends: { day: string; count: number }[];
   progress: {
@@ -78,7 +77,6 @@ export const analyticsText = {
     within: "Within capacity",
     analytics: "Analytics",
     milestones: "Milestones",
-    dependencyConflicts: "Dependency conflicts",
     remaining: "Remaining tasks",
     title: "Workspace overview",
     all: "All",
@@ -152,7 +150,6 @@ export const analyticsText = {
     within: "Trong năng lực",
     analytics: "Phân tích",
     milestones: "Mốc tiến độ",
-    dependencyConflicts: "Xung đột phụ thuộc",
     remaining: "Công việc còn lại",
     title: "Tổng quan không gian",
     all: "Tất cả",

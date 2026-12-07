@@ -39,7 +39,45 @@ const schema = z
         .regex(/^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/)
         .optional(),
     ),
+    EMAIL_FROM_NAME: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .regex(/^[^<>\r\n]+$/)
+      .default("TaskFlow"),
+    EMAIL_REPLY_TO: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.email().optional(),
+    ),
+    RESEND_WEBHOOK_SECRET: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .regex(/^whsec_[A-Za-z0-9+/=]+$/)
+        .optional(),
+    ),
+    RESEND_TEMPLATE_PREFIX: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .regex(/^[a-z0-9-]+$/)
+        .optional(),
+    ),
+    EMAIL_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(1),
     STORAGE_DIR: z.string().min(1).optional(),
+    RECENT_WORK_RETENTION_DAYS: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(365)
+      .default(90),
+    RECENT_WORK_MAX_ITEMS: z.coerce
+      .number()
+      .int()
+      .min(20)
+      .max(2000)
+      .default(500),
     S3_ENDPOINT: z.url().optional(),
     S3_REGION: z.string().min(1).optional(),
     S3_BUCKET: z.string().min(1).optional(),
@@ -57,6 +95,24 @@ const schema = z
         path: ["EMAIL_FROM"],
         message: "Complete email configuration required",
       });
+    if (env.NODE_ENV === "production" && env.RESEND_API_KEY) {
+      for (const field of [
+        "RESEND_WEBHOOK_SECRET",
+        "RESEND_TEMPLATE_PREFIX",
+      ] as const)
+        if (!env[field])
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: "Production email configuration required",
+          });
+      if (env.EMAIL_FROM?.endsWith("@resend.dev"))
+        ctx.addIssue({
+          code: "custom",
+          path: ["EMAIL_FROM"],
+          message: "Verified sender domain required in production",
+        });
+    }
     const s3 = [
       env.S3_ENDPOINT,
       env.S3_REGION,

@@ -24,12 +24,20 @@ export function Providers({ children }: { children: React.ReactNode }) {
       }),
     [client],
   );
-  const { dark, locale } = usePreferences();
+  const { dark, locale, theme } = usePreferences();
   useEffect(() => {
     const preferences = usePreferences.getState();
     document.documentElement.classList.toggle("dark", preferences.dark);
     document.documentElement.lang = preferences.locale;
   }, [dark, locale]);
+  useEffect(() => {
+    if (theme !== "system") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => usePreferences.setState({ dark: media.matches });
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, [theme]);
   return (
     <QueryClientProvider client={client}>
       <ApplicationFrame>{children}</ApplicationFrame>

@@ -43,6 +43,12 @@ enum WorkspaceRole {
 }
 
 model User {
+  transactionalEmails EmailOutbox[]
+  profile             Json                 @default("{}")
+  preferences         Json                 @default("{}")
+  avatarKey           String?              @db.Uuid
+  avatarAssets        AvatarAsset[]
+  recentWork          UserRecentWork[]
   id                  String               @id @default(uuid()) @db.Uuid
   email               String               @unique
   name                String
@@ -57,6 +63,29 @@ model User {
   passwordResetTokens PasswordResetToken[]
   notifications       Notification[]
   notificationPreference NotificationPreference?
+}
+
+model AvatarAsset {
+  id        String   @id @db.Uuid
+  userId    String   @db.Uuid
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+}
+
+model UserRecentWork {
+  userId      String   @db.Uuid
+  workspaceId String   @db.Uuid
+  projectId   String   @db.Uuid
+  resourceId  String   @db.Uuid
+  kind        String   @db.VarChar(10)
+  viewedAt    DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  membership  Membership @relation(fields: [userId, workspaceId], references: [userId, workspaceId], onDelete: Cascade)
+
+  @@id([userId, workspaceId, resourceId])
+  @@index([userId, workspaceId, viewedAt])
 }
 
 model GoogleLoginChallenge {
@@ -80,6 +109,7 @@ model Workspace {
 }
 
 model Membership {
+  recentWork UserRecentWork[]
   capacityMinutesPerWeek Int?
   userId      String        @db.Uuid
   workspaceId String        @db.Uuid
@@ -212,23 +242,16 @@ model Task {
   updatedAt        DateTime          @default(now()) @updatedAt
   project          Project           @relation(fields: [projectId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
   assignees        TaskAssignee[]
-  parentId         String?           @db.Uuid
-  parent           Task?             @relation("TaskHierarchy", fields: [parentId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: NoAction, onUpdate: NoAction)
-  children         Task[]            @relation("TaskHierarchy")
   workflowStatusId String            @db.Uuid
   workflowStatus   ProjectTaskStatus @relation(fields: [workflowStatusId, projectId, workspaceId, status], references: [id, projectId, workspaceId, category], onDelete: NoAction, onUpdate: NoAction)
   estimatedMinutes Int?
   labels           TaskLabel[]
-  checklists       Checklist[]
-  predecessors     TaskDependency[]  @relation("Successor")
-  successors       TaskDependency[]  @relation("Predecessor")
   comments         TaskComment[]
   attachments      TaskAttachment[]
   recurrence       TaskRecurrence? @relation("RecurrenceSource")
   occurrences      TaskOccurrence[] @relation("RecurrenceGenerated")
 
   @@unique([id, projectId, workspaceId])
-  @@index([parentId, projectId, workspaceId])
   @@index([workflowStatusId, projectId, workspaceId, position, id])
   @@index([workspaceId, completedAt, dueAt])
   @@index([projectId, workspaceId])
@@ -305,6 +328,7 @@ model AuditLog {
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
+  @@index([workspaceId, actorId, createdAt, id])
   @@index([workspaceId, entityType, entityId, createdAt, id], map: "AuditLog_entity_history_idx")
 }
 
@@ -353,6 +377,8 @@ model Notification {
 }
 
 model NotificationDelivery {
+  payload String?
+  deliveryStatus String? @db.VarChar(20)
   id            String    @id @default(uuid()) @db.Uuid
   outboxId      String    @db.Uuid
   provider      String    @db.VarChar(20)
@@ -371,6 +397,7 @@ model NotificationDelivery {
 }
 
 model NotificationPreference {
+  categories Json @default("{}")
   userId      String   @id @db.Uuid
   inApp       Boolean  @default(true)
   email       Boolean  @default(false)
@@ -407,6 +434,7 @@ model TaskOccurrence {
 }
 
 model Invitation {
+  emails EmailOutbox[]
   id             String        @id @default(uuid()) @db.Uuid
   workspaceId    String        @db.Uuid
   email          String
@@ -424,6 +452,7 @@ model Invitation {
 }
 
 model PasswordResetToken {
+  emails EmailOutbox[]
   id         String    @id @default(uuid()) @db.Uuid
   userId     String    @db.Uuid
   tokenHash  String    @unique
@@ -434,6 +463,39 @@ model PasswordResetToken {
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+model EmailOutbox {
+  id String @id @default(uuid()) @db.Uuid
+  key String @unique @db.VarChar(256)
+  userId String? @db.Uuid
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resetId String? @db.Uuid
+  reset PasswordResetToken? @relation(fields: [resetId], references: [id], onDelete: Cascade)
+  invitationId String? @db.Uuid
+  invitation Invitation? @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  payload String?
+  status String @default("PENDING") @db.VarChar(20)
+  deliveryStatus String? @db.VarChar(20)
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  claimedAt DateTime?
+  firstAttemptAt DateTime?
+  expiresAt DateTime
+  providerId String? @unique @db.VarChar(120)
+  lastError String? @db.VarChar(100)
+  createdAt DateTime @default(now())
+  @@index([status, nextAttemptAt])
+  @@index([invitationId])
+}
+
+model EmailWebhookEvent {
+  id String @id @db.VarChar(200)
+  providerId String @db.VarChar(120)
+  type String @db.VarChar(40)
+  occurredAt DateTime
+  createdAt DateTime @default(now())
+  @@index([providerId, occurredAt])
 }
 
 model ProjectTaskStatus {
@@ -478,45 +540,4 @@ model TaskLabel {
 
   @@id([taskId, labelId])
   @@index([labelId, projectId, workspaceId])
-}
-
-model Checklist {
-  id          String          @id @default(uuid()) @db.Uuid
-  taskId      String          @db.Uuid
-  projectId   String          @db.Uuid
-  workspaceId String          @db.Uuid
-  name        String
-  position    Int             @default(0)
-  task        Task            @relation(fields: [taskId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade, onUpdate: NoAction)
-  items       ChecklistItem[]
-
-  @@unique([id, taskId, projectId, workspaceId])
-  @@index([taskId, projectId, workspaceId, position, id])
-}
-
-model ChecklistItem {
-  id          String    @id @default(uuid()) @db.Uuid
-  checklistId String    @db.Uuid
-  taskId      String    @db.Uuid
-  projectId   String    @db.Uuid
-  workspaceId String    @db.Uuid
-  text        String
-  completedAt DateTime?
-  position    Int       @default(0)
-  checklist   Checklist @relation(fields: [checklistId, taskId, projectId, workspaceId], references: [id, taskId, projectId, workspaceId], onDelete: Cascade, onUpdate: NoAction)
-
-  @@index([checklistId, position, id])
-  @@index([taskId, projectId, workspaceId])
-}
-
-model TaskDependency {
-  predecessorId String @db.Uuid
-  successorId   String @db.Uuid
-  projectId     String @db.Uuid
-  workspaceId   String @db.Uuid
-  predecessor   Task   @relation("Predecessor", fields: [predecessorId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade, onUpdate: NoAction)
-  successor     Task   @relation("Successor", fields: [successorId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade, onUpdate: NoAction)
-
-  @@id([predecessorId, successorId])
-  @@index([successorId, projectId, workspaceId])
 }

@@ -11,10 +11,10 @@ import { Fragment, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, ArrowUp, ArrowDown, ListTodo } from "lucide-react";
+import { Plus, ArrowUp, ArrowDown, ListTodo, Pencil } from "lucide-react";
 import { api } from "@/lib/api";
 import { invalidateTaskMove } from "@/lib/query-invalidation";
-import { PriorityIndicator, StatusBadge } from "./ui/patterns";
+import { Avatar, PriorityIndicator, StatusBadge } from "./ui/patterns";
 import { CoreText, message } from "@/lib/core-dictionary";
 import { usePreferences } from "@/lib/store";
 import {
@@ -47,10 +47,12 @@ function AssigneeFields({
   t,
   members,
   selected = [],
+  workspaceId,
 }: {
   t: CoreText;
   members: ProjectMember[];
   selected?: string[];
+  workspaceId: string;
 }) {
   return (
     <fieldset className="core-field">
@@ -65,6 +67,12 @@ function AssigneeFields({
                 name="assigneeIds"
                 value={m.userId}
                 defaultChecked={selected.includes(m.userId)}
+              />
+              <Avatar
+                name={m.membership.user.name}
+                userId={m.userId}
+                workspaceId={workspaceId}
+                size="small"
               />
               {m.membership.user.name}
             </label>
@@ -100,6 +108,28 @@ function TaskFields({
         value={task?.description}
         maxLength={5000}
       />
+      <TaskPropertiesFields
+        task={task}
+        t={t}
+        initialDate={initialDate}
+        calendarDates={calendarDates}
+      />
+    </>
+  );
+}
+function TaskPropertiesFields({
+  task,
+  t,
+  initialDate,
+  calendarDates = false,
+}: {
+  task?: Task;
+  t: CoreText;
+  initialDate?: string;
+  calendarDates?: boolean;
+}) {
+  return (
+    <>
       <Field name="estimatedMinutes" label={t.estimatedMinutes}>
         <input
           name="estimatedMinutes"
@@ -195,83 +225,6 @@ function MyTaskList(ctx: ManagementContext) {
     );
   return <TaskList {...ctx} personalViews={views.data} />;
 }
-function SheetSubtasks({
-  base,
-  task,
-  t,
-  onOpen,
-}: {
-  base: string;
-  task: TaskSummary;
-  t: CoreText;
-  onOpen: (id: string, opener: HTMLElement) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const [page, setPage] = useState(1);
-  const params = new URLSearchParams({
-    parentId: task.id,
-    page: String(page),
-    pageSize: "20",
-  });
-  const children = useQuery({
-    queryKey: ["tasks", task.workspaceId, task.projectId, params.toString()],
-    queryFn: () => api<PageResult<TaskSummary>>(base + "?" + params),
-    enabled: expanded,
-  });
-  return (
-    <details
-      className="task-sheet-subtasks"
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
-    >
-      <summary>
-        {t.subtasks} · {task.subtaskCompleted}/{task.subtaskTotal}
-      </summary>
-      {expanded &&
-        (children.isPending ? (
-          <p role="status">{t.loading}</p>
-        ) : children.error ? (
-          <p role="alert">
-            {message(t, children.error)}{" "}
-            <Button onClick={() => void children.refetch()}>{t.retry}</Button>
-          </p>
-        ) : (
-          <>
-            <ul>
-              {children.data.items.map((child) => (
-                <li key={child.id}>
-                  <button
-                    type="button"
-                    className="task-sort"
-                    onClick={(event) => onOpen(child.id, event.currentTarget)}
-                  >
-                    {child.title}
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {(page > 1 || children.data.total > page * 20) && (
-              <div className="task-order">
-                <Button
-                  variant="ghost"
-                  disabled={page === 1}
-                  onClick={() => setPage(page - 1)}
-                >
-                  {t.previous}
-                </Button>
-                <Button
-                  variant="ghost"
-                  disabled={children.data.total <= page * 20}
-                  onClick={() => setPage(page + 1)}
-                >
-                  {t.next}
-                </Button>
-              </div>
-            )}
-          </>
-        ))}
-    </details>
-  );
-}
 function TaskList({
   wid,
   role,
@@ -343,7 +296,6 @@ function TaskList({
   const [page, setPage] = useState(1);
   const [workflowFilter, setWorkflowFilter] = useState("");
   const [labelFilter, setLabelFilter] = useState("");
-  const [rootOnly, setRootOnly] = useState(initial.rootOnly);
   const [sort, setSort] = useState(initial.sort);
   const [direction, setDirection] = useState<string>(initial.direction);
   const [personalView, setPersonalView] = useState<PersonalTaskView>(
@@ -374,6 +326,7 @@ function TaskList({
   });
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [deletingTask, setDeletingTask] = useState<TaskSummary | null>(null);
   const [error, setError] = useState("");
   const base = project
     ? `/workspaces/${wid}/projects/${project.id}/tasks`
@@ -389,7 +342,6 @@ function TaskList({
     direction,
     ...(workflowFilter ? { workflowStatusId: workflowFilter } : {}),
     ...(labelFilter ? { labelId: labelFilter } : {}),
-    ...(rootOnly ? { parentId: "root" } : {}),
     ...(effortMin !== "" ? { effortMin } : {}),
     ...(effortMax !== "" ? { effortMax } : {}),
     page: String(page),
@@ -414,7 +366,6 @@ function TaskList({
       dueAfter: dueAfter || null,
       dueBefore: dueBefore || null,
       overdue,
-      rootOnly,
       effortMin: effortMin === "" ? null : Number(effortMin),
       effortMax: effortMax === "" ? null : Number(effortMax),
       sort,
@@ -433,7 +384,6 @@ function TaskList({
     setDueAfter(next.dueAfter ?? "");
     setDueBefore(next.dueBefore ?? "");
     setOverdue(next.overdue);
-    setRootOnly(next.rootOnly);
     setEffortMin(next.effortMin?.toString() ?? "");
     setEffortMax(next.effortMax?.toString() ?? "");
     setSort(next.sort);
@@ -572,6 +522,7 @@ function TaskList({
   const [replaceAssignees, setReplaceAssignees] = useState(false);
   const selectionKey = base + "?" + params;
   const tasks = useQuery({
+    refetchInterval: 60000,
     queryKey: [
       project ? "tasks" : "my-tasks",
       wid,
@@ -588,6 +539,7 @@ function TaskList({
         !["summary", "settings"].includes(searchParams.get("view") ?? "list")),
   });
   const boardParams = new URLSearchParams(params);
+  boardParams.set("board", "true");
   boardParams.delete("page");
   boardParams.set("sort", "position");
   boardParams.set("direction", "asc");
@@ -604,6 +556,7 @@ function TaskList({
       query.set("workflowStatusId", column.id);
       query.set("page", String(pages[column.id] ?? 1));
       return {
+        refetchInterval: 60000,
         queryKey: ["tasks", wid, project?.id, query.toString()],
         queryFn: async () => {
           const result = await api<PageResult<TaskSummary>>(base + "?" + query);
@@ -1272,17 +1225,6 @@ function TaskList({
               }}
             />
           </Field>
-          <label className="core-inline-check">
-            <input
-              type="checkbox"
-              checked={rootOnly}
-              onChange={(e) => {
-                setRootOnly(e.target.checked);
-                setPage(1);
-              }}
-            />
-            {t.rootTasksOnly}
-          </label>
         </div>
         {configuration.error && (
           <p role="alert">
@@ -1455,6 +1397,53 @@ function TaskList({
             </Button>
           </div>
         )}
+      {deletingTask && project && (
+        <CoreDialog
+          title={t.confirm}
+          t={t}
+          onClose={() => {
+            if (!busy) setDeletingTask(null);
+          }}
+        >
+          <p>{t.confirmDeleteTask}</p>
+          <p>
+            <strong>{deletingTask.title}</strong>
+          </p>
+          {error && <p role="alert">{error}</p>}
+          <div className="core-actions">
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => setDeletingTask(null)}
+            >
+              {t.cancel}
+            </Button>
+            <Button
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  await api(
+                    base + "/" + deletingTask.id,
+                    { version: deletingTask.version },
+                    true,
+                    "DELETE",
+                  );
+                  setDeletingTask(null);
+                  await client.invalidateQueries();
+                } catch (cause) {
+                  setError(message(t, cause));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? t.loading : t.confirm}
+            </Button>
+          </div>
+        </CoreDialog>
+      )}
       {drawerTask && project && (
         <CoreDialog title={t.task} t={t} drawer onClose={closeTaskDrawer}>
           <TaskContent
@@ -1512,7 +1501,11 @@ function TaskList({
                 </label>
               )}
               {replaceAssignees && (
-                <AssigneeFields t={t} members={project.members} />
+                <AssigneeFields
+                  t={t}
+                  members={project.members}
+                  workspaceId={wid}
+                />
               )}
             </fieldset>
             <Button disabled={busy || !selectedRows.length}>{t.save}</Button>
@@ -1573,6 +1566,10 @@ function TaskList({
             locale={locale}
             t={t}
             onOpen={openTaskDrawer}
+            onDelete={(task) => {
+              setError("");
+              setDeletingTask(task);
+            }}
             onPage={(id, page) =>
               setColumnPages({ key: boardKey, pages: { ...pages, [id]: page } })
             }
@@ -1815,7 +1812,11 @@ function TaskList({
                               className="task-title"
                               href={`/workspaces/${wid}/projects/${task.projectId}/tasks/${task.id}`}
                             >
-                              {task.title}
+                              {task.hiddenFromKanban ? (
+                                <s>{task.title}</s>
+                              ) : (
+                                task.title
+                              )}
                             </Link>
                             {project && (
                               <Button
@@ -1849,11 +1850,6 @@ function TaskList({
                             )}
                           </div>
                         )}
-                        {task.parent && (
-                          <small className="core-caption">
-                            ↳ {task.parent.title}
-                          </small>
-                        )}
                         {task.labels.length > 0 && (
                           <span className="task-row-labels">
                             {task.labels.map(({ label }) => (
@@ -1863,24 +1859,6 @@ function TaskList({
                               </span>
                             ))}
                           </span>
-                        )}
-                        {(task.checklistTotal > 0 || task.subtaskTotal > 0) && (
-                          <small className="core-caption">
-                            {task.checklistTotal > 0
-                              ? `${t.checklists}: ${task.checklistCompleted}/${task.checklistTotal}`
-                              : ""}
-                            {task.subtaskTotal > 0
-                              ? ` · ${t.subtasks}: ${task.subtaskCompleted}/${task.subtaskTotal}`
-                              : ""}
-                          </small>
-                        )}
-                        {project && !trash && task.subtaskTotal > 0 && (
-                          <SheetSubtasks
-                            base={base}
-                            task={task}
-                            t={t}
-                            onOpen={openTaskDrawer}
-                          />
                         )}
                         {task.deletedAt && (
                           <small className="core-caption"> · {t.deleted}</small>
@@ -1937,9 +1915,22 @@ function TaskList({
                               ),
                               assignees: (
                                 <td tabIndex={0}>
-                                  {task.assignees
-                                    .map((a) => a.member.membership.user.name)
-                                    .join(", ") || t.noAssignees}
+                                  {task.assignees.length
+                                    ? task.assignees.map((a) => (
+                                        <Link
+                                          key={a.userId}
+                                          href={`/workspaces/${wid}/members/${a.userId}`}
+                                        >
+                                          <Avatar
+                                            name={a.member.membership.user.name}
+                                            userId={a.userId}
+                                            workspaceId={wid}
+                                            size="small"
+                                          />{" "}
+                                          {a.member.membership.user.name}
+                                        </Link>
+                                      ))
+                                    : t.noAssignees}
                                 </td>
                               ),
                               dueAt: sheetCell(
@@ -2104,7 +2095,11 @@ function TaskList({
           >
             <TaskFields t={t} initialDate={calendarCreate ?? undefined} />
             {project.canManage && (
-              <AssigneeFields t={t} members={project.members} />
+              <AssigneeFields
+                t={t}
+                members={project.members}
+                workspaceId={wid}
+              />
             )}
             <p className="core-caption">{t.TODO}</p>
             {error && <p role="alert">{error}</p>}
@@ -2196,7 +2191,6 @@ function TaskContent({
       }
       await client.invalidateQueries();
       setNotice(true);
-      setEditing(null);
       setAssigning(null);
       setMoving(null);
       setConfirm(null);
@@ -2249,174 +2243,283 @@ function TaskContent({
         </p>
       )}
       {notice && <p role="status">{t.success}</p>}
-      <section className="task-detail-intro">
-        <div className="core-list-meta">
-          <StatusBadge status={item.status}>{text(t, item.status)}</StatusBadge>
-          <PriorityIndicator
-            priority={item.priority}
-            label={text(t, item.priority)}
-          />
-          {item.deletedAt && <span>{t.deleted}</span>}
-          {item.overdue && <span className="task-overdue">{t.overdue}</span>}
-          {item.project.archivedAt && <span>{t.archived}</span>}
-        </div>
-        <span className="task-identifier">
-          TF-{item.id.slice(0, 8).toUpperCase()}
-        </span>
-        <h2>{item.title}</h2>
-        <p>{item.description || "—"}</p>
-      </section>
-      <dl className="task-facts">
-        <div>
-          <dt>{t.project}</dt>
-          <dd>{p.name}</dd>
-        </div>
-        <div>
-          <dt>{t.assignees}</dt>
-          <dd>
-            {item.assignees
-              .map((a) => a.member.membership.user.name)
-              .join(", ") || t.noAssignees}
-          </dd>
-        </div>
-        <div>
-          <dt>{t.startAt}</dt>
-          <dd>{displayDate(item.startAt, locale)}</dd>
-        </div>
-        <div>
-          <dt>{t.dueAt}</dt>
-          <dd>{displayDate(item.dueAt, locale)}</dd>
-        </div>
-        {item.completedAt && (
-          <div>
-            <dt>{t.completed}</dt>
-            <dd>{displayDate(item.completedAt, locale)}</dd>
-          </div>
-        )}
-      </dl>
-      <div className="core-actions">
-        {item.canEdit && (
-          <Button
-            onClick={() => {
-              setError("");
-              setEditing(item);
-            }}
-          >
-            {t.edit}
-          </Button>
-        )}
-        {item.canManage && !item.deletedAt && (
-          <>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setError("");
-                setAssigning(item);
-              }}
-            >
-              {t.manageAssignees}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setError("");
-                setMoving(item);
-              }}
-            >
-              {t.moveTask}
-            </Button>
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() =>
-                setConfirm({
-                  text: t.confirmDeleteTask,
-                  run: () => run(base, { version: item.version }, "DELETE"),
-                })
-              }
-            >
-              {t.deleteTask}
-            </Button>
-          </>
-        )}
-        {item.canManage && item.deletedAt && (
-          <Button
-            disabled={busy}
-            onClick={() =>
-              setConfirm({
-                text: t.confirmTaskRestore,
-                run: () => run(base + "/restore", { version: item.version }),
-              })
+      <div className="task-detail-layout">
+        <div className="task-detail-main">
+          <section className="task-detail-intro">
+            <div className="core-list-meta">
+              <StatusBadge status={item.status}>
+                {text(t, item.status)}
+              </StatusBadge>
+              <PriorityIndicator
+                priority={item.priority}
+                label={text(t, item.priority)}
+              />
+              {item.deletedAt && <span>{t.deleted}</span>}
+              {item.overdue && (
+                <span className="task-overdue">{t.overdue}</span>
+              )}
+              {item.project.archivedAt && <span>{t.archived}</span>}
+            </div>
+            <span className="task-identifier">
+              TF-{item.id.slice(0, 8).toUpperCase()}
+            </span>
+            {editing ? (
+              <form
+                className="core-form task-content-editor"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const fields = new FormData(event.currentTarget);
+                  void run(
+                    base,
+                    {
+                      version: editing.version,
+                      title: fields.get("title"),
+                      description: fields.get("description"),
+                    },
+                    "PATCH",
+                  ).then((saved) => {
+                    if (saved) setEditing(null);
+                  });
+                }}
+              >
+                <fieldset disabled={busy}>
+                  <Field
+                    name="title"
+                    label={t.title}
+                    value={editing.title}
+                    required
+                    maxLength={120}
+                  />
+                  <Field
+                    name="description"
+                    label={t.description}
+                    type="textarea"
+                    value={editing.description}
+                    maxLength={5000}
+                  />
+                </fieldset>
+                {error && <p role="alert">{error}</p>}
+                <div className="core-actions">
+                  <Button disabled={busy}>{busy ? t.loading : t.save}</Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => setEditing(null)}
+                  >
+                    {t.cancel}
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <div className="task-title-row">
+                  <h2>{item.title}</h2>
+                  {item.canEdit && (
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        setError("");
+                        setEditing(item);
+                      }}
+                    >
+                      <Pencil size={16} />
+                      {t.edit}
+                    </Button>
+                  )}
+                </div>
+                <h3>{t.description}</h3>
+                {item.canEdit ? (
+                  <button
+                    type="button"
+                    className="task-description task-description-editable"
+                    aria-label={t.editDescription}
+                    onClick={() => {
+                      setError("");
+                      setEditing(item);
+                    }}
+                  >
+                    {item.description || t.addDescription}
+                  </button>
+                ) : (
+                  <p className="task-description">{item.description || "—"}</p>
+                )}
+              </>
+            )}
+          </section>
+          <TaskComments
+            base={base}
+            userId={userId}
+            canWrite={
+              !item.deletedAt &&
+              !p.archivedAt &&
+              role !== "VIEWER" &&
+              (p.canManage ||
+                p.members.some((member) => member.userId === userId))
             }
-          >
-            {t.restore}
-          </Button>
-        )}
+            canModerate={p.canManage}
+            t={t}
+            locale={locale}
+          />
+          <TaskAttachments
+            base={base}
+            userId={userId}
+            canWrite={
+              !item.deletedAt &&
+              !p.archivedAt &&
+              role !== "VIEWER" &&
+              (p.canManage ||
+                p.members.some((member) => member.userId === userId))
+            }
+            canModerate={p.canManage}
+            t={t}
+          />
+          <TaskRecurrence
+            base={base}
+            canManage={p.canManage && !item.deletedAt && !p.archivedAt}
+            t={t}
+          />
+        </div>
+        <aside className="task-detail-sidebar" aria-label={t.taskDetails}>
+          <AdvancedTaskDetails
+            wid={wid}
+            projectId={projectId}
+            task={item}
+            t={t}
+          />
+          <dl className="task-facts">
+            <div>
+              <dt>{t.project}</dt>
+              <dd>{p.name}</dd>
+            </div>
+            <div>
+              <dt>{t.assignees}</dt>
+              <dd>
+                {item.assignees.length
+                  ? item.assignees.map((a) => (
+                      <Link
+                        key={a.userId}
+                        href={`/workspaces/${wid}/members/${a.userId}`}
+                      >
+                        <Avatar
+                          name={a.member.membership.user.name}
+                          userId={a.userId}
+                          workspaceId={wid}
+                          size="small"
+                        />{" "}
+                        {a.member.membership.user.name}
+                      </Link>
+                    ))
+                  : t.noAssignees}
+              </dd>
+            </div>
+            <div>
+              <dt>{t.startAt}</dt>
+              <dd>{displayDate(item.startAt, locale)}</dd>
+            </div>
+            <div>
+              <dt>{t.dueAt}</dt>
+              <dd>{displayDate(item.dueAt, locale)}</dd>
+            </div>
+            {item.completedAt && (
+              <div>
+                <dt>{t.completed}</dt>
+                <dd>{displayDate(item.completedAt, locale)}</dd>
+              </div>
+            )}
+          </dl>
+          {item.canEdit && (
+            <form
+              className="core-form task-properties-form"
+              key={item.version}
+              onSubmit={(event) => {
+                event.preventDefault();
+                const fields = taskBody(event.currentTarget, calendarDates);
+                void run(
+                  base,
+                  {
+                    version: item.version,
+                    priority: fields.priority,
+                    estimatedMinutes: fields.estimatedMinutes,
+                    startAt: fields.startAt,
+                    dueAt: fields.dueAt,
+                  },
+                  "PATCH",
+                );
+              }}
+            >
+              <fieldset disabled={busy}>
+                <TaskPropertiesFields
+                  task={item}
+                  t={t}
+                  calendarDates={calendarDates}
+                />
+              </fieldset>
+              <Button disabled={busy}>{busy ? t.loading : t.save}</Button>
+            </form>
+          )}
+          <div className="task-access">
+            <h3>{t.yourAccess}</h3>
+            <p>
+              {item.canManage && !item.deletedAt
+                ? t.taskManageAccess
+                : item.canEdit
+                  ? t.taskEditAccess
+                  : t.readOnly}
+            </p>
+          </div>
+          <div className="core-actions">
+            {item.canManage && !item.deletedAt && (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setError("");
+                    setAssigning(item);
+                  }}
+                >
+                  {t.manageAssignees}
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setError("");
+                    setMoving(item);
+                  }}
+                >
+                  {t.moveTask}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    setConfirm({
+                      text: t.confirmDeleteTask,
+                      run: () => run(base, { version: item.version }, "DELETE"),
+                    })
+                  }
+                >
+                  {t.deleteTask}
+                </Button>
+              </>
+            )}
+            {item.canManage && item.deletedAt && (
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  setConfirm({
+                    text: t.confirmTaskRestore,
+                    run: () =>
+                      run(base + "/restore", { version: item.version }),
+                  })
+                }
+              >
+                {t.restore}
+              </Button>
+            )}
+          </div>
+        </aside>
       </div>
-      <AdvancedTaskDetails
-        wid={wid}
-        projectId={projectId}
-        task={item}
-        t={t}
-        canCreate={
-          !item.deletedAt &&
-          !p.archivedAt &&
-          (p.canManage ||
-            (role !== "VIEWER" && p.members.some((m) => m.userId === userId)))
-        }
-      />
-      <TaskComments
-        base={base}
-        userId={userId}
-        canWrite={
-          !item.deletedAt &&
-          !p.archivedAt &&
-          role !== "VIEWER" &&
-          (p.canManage || p.members.some((member) => member.userId === userId))
-        }
-        canModerate={p.canManage}
-        t={t}
-        locale={locale}
-      />
-      <TaskAttachments
-        base={base}
-        userId={userId}
-        canWrite={
-          !item.deletedAt &&
-          !p.archivedAt &&
-          role !== "VIEWER" &&
-          (p.canManage || p.members.some((member) => member.userId === userId))
-        }
-        canModerate={p.canManage}
-        t={t}
-      />
-      <TaskRecurrence
-        base={base}
-        canManage={p.canManage && !item.deletedAt && !p.archivedAt}
-        t={t}
-      />
-      {editing && (
-        <CoreDialog title={t.edit} t={t} onClose={() => setEditing(null)}>
-          <form
-            className="core-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void run(
-                base,
-                {
-                  ...taskBody(e.currentTarget, calendarDates),
-                  version: editing.version,
-                },
-                "PATCH",
-              );
-            }}
-          >
-            <TaskFields task={editing} t={t} calendarDates={calendarDates} />
-            {error && <p role="alert">{error}</p>}
-            <Button disabled={busy}>{busy ? t.loading : t.save}</Button>
-          </form>
-        </CoreDialog>
-      )}
       {assigning && (
         <CoreDialog
           title={t.manageAssignees}
@@ -2435,6 +2538,7 @@ function TaskContent({
             }}
           >
             <AssigneeFields
+              workspaceId={wid}
               t={t}
               members={p.members}
               selected={assigning.assignees.map((a) => a.userId)}
@@ -2538,12 +2642,27 @@ function TaskContent({
         </CoreDialog>
       )}
       {confirm && (
-        <CoreDialog title={t.confirm} t={t} onClose={() => setConfirm(null)}>
+        <CoreDialog
+          title={t.confirm}
+          t={t}
+          onClose={() => {
+            if (!busy) setConfirm(null);
+          }}
+        >
           <p>{confirm.text}</p>
           {error && <p role="alert">{error}</p>}
-          <Button disabled={busy} onClick={() => void confirm.run()}>
-            {t.confirm}
-          </Button>
+          <div className="core-actions">
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => setConfirm(null)}
+            >
+              {t.cancel}
+            </Button>
+            <Button disabled={busy} onClick={() => void confirm.run()}>
+              {busy ? t.loading : t.confirm}
+            </Button>
+          </div>
         </CoreDialog>
       )}
     </div>

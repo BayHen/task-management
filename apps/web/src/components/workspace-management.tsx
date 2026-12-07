@@ -11,6 +11,7 @@ import {
 } from "./management-shell";
 import { CoreDialog, Field } from "./core-form";
 import { Button } from "./ui/button";
+import { Avatar } from "./ui/patterns";
 type Member = {
   userId: string;
   role: string;
@@ -244,7 +245,14 @@ function SettingsContent({ wid, role, userId, t }: ManagementContext) {
           {members.data?.map((m) => (
             <div className="member-row" key={m.userId}>
               <div>
-                <strong>{m.user.name}</strong>
+                <Link href={`/workspaces/${wid}/members/${m.userId}`}>
+                  <Avatar
+                    name={m.user.name}
+                    userId={m.userId}
+                    workspaceId={wid}
+                  />{" "}
+                  <strong>{m.user.name}</strong>
+                </Link>
                 <small>{m.user.email}</small>
               </div>
               <span className="core-badge">{t[m.role as "OWNER"]}</span>
@@ -356,11 +364,21 @@ function SettingsContent({ wid, role, userId, t }: ManagementContext) {
                       ? t.revoked
                       : new Date(i.expiresAt) <= new Date()
                         ? t.expired
-                        : i.deliveryStatus === "FAILED"
+                        : ["FAILED", "BOUNCED", "COMPLAINED"].includes(
+                              i.deliveryStatus,
+                            )
                           ? t.failed
-                          : i.deliveryStatus === "ACCEPTED_BY_PROVIDER"
-                            ? t.providerAccepted
-                            : t.manual}
+                          : i.deliveryStatus === "DELIVERED"
+                            ? t.emailDelivered
+                            : i.deliveryStatus === "PENDING"
+                              ? t.emailQueued
+                              : i.deliveryStatus === "DELAYED"
+                                ? t.emailDelayed
+                                : ["ACCEPTED_BY_PROVIDER", "SENT"].includes(
+                                      i.deliveryStatus,
+                                    )
+                                  ? t.providerAccepted
+                                  : t.manual}
                 </span>
                 {!i.revokedAt &&
                   !i.acceptedAt &&

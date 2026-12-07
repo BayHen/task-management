@@ -1,4 +1,5 @@
 import { type ReactNode } from "react";
+import { AvatarImage } from "../profile-avatar";
 import Link from "next/link";
 import { AlertCircle, ChevronRight, Inbox } from "lucide-react";
 import { Button } from "./button";
@@ -6,9 +7,15 @@ import { Button } from "./button";
 export function Avatar({
   name,
   size = "default",
+  userId,
+  workspaceId,
+  own,
 }: {
   name: string;
   size?: "default" | "small";
+  userId?: string;
+  workspaceId?: string;
+  own?: boolean;
 }) {
   const initials = name
     .trim()
@@ -25,16 +32,46 @@ export function Avatar({
       aria-label={name}
     >
       {initials || "?"}
+      {userId && (
+        <AvatarImage userId={userId} workspaceId={workspaceId} own={own} />
+      )}
     </span>
   );
 }
 
-export function AvatarGroup({ names }: { names: string[] }) {
+export function AvatarGroup({
+  names,
+  users,
+  workspaceId,
+}: {
+  names: string[];
+  users?: { id: string; name: string }[];
+  workspaceId?: string;
+}) {
   return (
     <div className="ui-avatar-group">
-      {names.slice(0, 4).map((name, index) => (
-        <Avatar key={name + index} name={name} size="small" />
-      ))}
+      {names.slice(0, 4).map((name, index) => {
+        const avatar = (
+          <Avatar
+            key={name + index}
+            name={name}
+            size="small"
+            userId={users?.[index]?.id}
+            workspaceId={workspaceId}
+          />
+        );
+        return users?.[index] && workspaceId ? (
+          <Link
+            key={users[index].id}
+            href={`/workspaces/${workspaceId}/members/${users[index].id}`}
+            aria-label={name}
+          >
+            {avatar}
+          </Link>
+        ) : (
+          avatar
+        );
+      })}
       {names.length > 4 && (
         <span className="ui-avatar ui-avatar-small">+{names.length - 4}</span>
       )}

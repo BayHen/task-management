@@ -8,8 +8,8 @@
     "start": "node dist/main.js",
     "lint": "eslint src test",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run test/unit.test.ts test/personal-task.test.ts test/attachment.test.ts test/recurrence.test.ts test/notification-provider.test.ts test/notification-worker.test.ts test/analytics.test.ts test/google-identity.test.ts test/report-export.test.ts test/operational.test.ts test/workspace-rate-tracker.test.ts",
-    "test:integration": "tsc -p tsconfig.test.json && node .test-build/test/integration.js && node .test-build/test/workspace.integration.js && node .test-build/test/project.integration.js && node .test-build/test/task.integration.js && node .test-build/test/recovery.integration.js && node .test-build/test/advanced-task.integration.js && node .test-build/test/realtime.integration.js && node .test-build/test/notification.integration.js && node .test-build/test/recurrence.integration.js && node .test-build/test/worker-recovery.integration.js && node .test-build/test/analytics.integration.js && node .test-build/test/google.integration.js && node .test-build/test/rate-limit.integration.js",
+    "test": "vitest run test/email.test.ts test/unit.test.ts test/profile.test.ts test/personal-task.test.ts test/attachment.test.ts test/recurrence.test.ts test/notification-provider.test.ts test/notification-worker.test.ts test/analytics.test.ts test/google-identity.test.ts test/report-export.test.ts test/operational.test.ts test/workspace-rate-tracker.test.ts",
+    "test:integration": "tsc -p tsconfig.test.json && node .test-build/test/email.integration.js && node .test-build/test/profile.integration.js && node .test-build/test/integration.js && node .test-build/test/workspace.integration.js && node .test-build/test/project.integration.js && node .test-build/test/task.integration.js && node .test-build/test/recovery.integration.js && node .test-build/test/advanced-task.integration.js && node .test-build/test/realtime.integration.js && node .test-build/test/notification.integration.js && node .test-build/test/recurrence.integration.js && node .test-build/test/worker-recovery.integration.js && node .test-build/test/analytics.integration.js && node .test-build/test/google.integration.js && node .test-build/test/rate-limit.integration.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy"
   },
@@ -33,7 +33,9 @@
     "nestjs-pino": "^4.4.0",
     "pino-http": "^11.0.0",
     "reflect-metadata": "^0.2.2",
+    "resend": "6.41.0",
     "rxjs": "^7.8.2",
+    "sharp": "0.35.6",
     "socket.io": "4.8.3",
     "zod": "^4.1.13"
   },

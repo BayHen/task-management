@@ -25,10 +25,16 @@ describe("operational boundaries", () => {
       url: "/api/workspaces/uuid/search?q=private-task",
       query: { q: "private-task" },
       method: "GET",
+      headers: {
+        authorization: "secret-access-token",
+        cookie: "secret-refresh-token",
+      },
+      body: { password: "secret-password" },
     });
     expect(log.url).toBe("/api/workspaces/uuid/search");
     expect(log).not.toHaveProperty("query");
     expect(JSON.stringify(log)).not.toContain("private-task");
+    expect(JSON.stringify(log)).not.toContain("secret-");
   });
   it("retries transient database startup failures, then stops at three attempts", async () => {
     vi.useFakeTimers();

@@ -128,7 +128,6 @@ export const taskCreate = z
     startAt: date.default(null),
     dueAt: date.default(null),
     assigneeIds: assigneeIds.default([]),
-    parentId: uuid.nullable().default(null),
     workflowStatusId: uuid.optional(),
     estimatedMinutes: estimatedMinutes.default(null),
   })
@@ -162,12 +161,12 @@ export const taskBulkUpdate = z
   );
 export const taskQuery = pageQuery
   .extend({
+    board: z.enum(["true", "false"]).optional(),
     view: z
       .enum(["all", "today", "upcoming", "overdue", "completed", "unscheduled"])
       .optional(),
     workflowStatusId: uuid.optional(),
     labelId: uuid.optional(),
-    parentId: z.union([uuid, z.literal("root")]).optional(),
     effortMin: z.coerce.number().int().min(0).max(10000000).optional(),
     effortMax: z.coerce.number().int().min(0).max(10000000).optional(),
     sort: z
@@ -221,7 +220,7 @@ export const personalTaskSettings = z
     dueAfter: z.iso.date().nullable(),
     dueBefore: z.iso.date().nullable(),
     overdue: z.boolean().default(false),
-    rootOnly: z.boolean().default(false),
+    rootOnly: z.boolean().optional(),
     effortMin: z.number().int().min(0).max(10000000).nullable().default(null),
     effortMax: z.number().int().min(0).max(10000000).nullable().default(null),
     sort: taskQuery.shape.sort,
@@ -248,7 +247,11 @@ export const personalTaskSettings = z
       .strict(),
   })
   .strict()
-  .refine((v) => !v.dueAfter || !v.dueBefore || v.dueAfter <= v.dueBefore);
+  .refine((v) => !v.dueAfter || !v.dueBefore || v.dueAfter <= v.dueBefore)
+  .transform((settings) => {
+    delete settings.rootOnly;
+    return settings;
+  });
 export const defaultPersonalTaskSettings: z.infer<typeof personalTaskSettings> =
   {
     view: "all",
@@ -259,7 +262,6 @@ export const defaultPersonalTaskSettings: z.infer<typeof personalTaskSettings> =
     dueAfter: null,
     dueBefore: null,
     overdue: false,
-    rootOnly: false,
     effortMin: null,
     effortMax: null,
     sort: "position",
@@ -338,30 +340,5 @@ export const taskLabels = z
       .array(uuid)
       .max(50)
       .refine((ids) => new Set(ids).size === ids.length),
-  })
-  .strict();
-export const taskParent = z
-  .object({ version, parentId: uuid.nullable() })
-  .strict();
-export const taskDependency = z
-  .object({ version, predecessorId: uuid })
-  .strict();
-export const checklistCreate = z.object({ version, name }).strict();
-export const checklistEdit = z
-  .object({
-    version,
-    name: name.optional(),
-    position: z.number().int().min(0).max(1000000).optional(),
-  })
-  .strict();
-export const checklistItemCreate = z
-  .object({ version, text: z.string().trim().min(1).max(500) })
-  .strict();
-export const checklistItemEdit = z
-  .object({
-    version,
-    text: z.string().trim().min(1).max(500).optional(),
-    completed: z.boolean().optional(),
-    position: z.number().int().min(0).max(1000000).optional(),
   })
   .strict();

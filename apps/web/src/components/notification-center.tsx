@@ -7,8 +7,10 @@ import { api } from "@/lib/api";
 import { CoreText, message } from "@/lib/core-dictionary";
 import { CoreDialog } from "./core-form";
 import { Button } from "./ui/button";
+import { Avatar } from "./ui/patterns";
 
 type Notification = {
+  actor?: { id: string; name: string } | null;
   id: string;
   workspaceId: string;
   projectId: string | null;
@@ -183,6 +185,14 @@ export function NotificationCenter({
                   className={item.readAt ? "" : "notification-new"}
                 >
                   <Button variant="ghost" onClick={() => void navigate(item)}>
+                    {item.actor && (
+                      <Avatar
+                        name={item.actor.name}
+                        userId={item.actor.id}
+                        workspaceId={workspaceId}
+                        size="small"
+                      />
+                    )}
                     {label(item.kind)}
                     <small>
                       {new Date(item.createdAt).toLocaleString(

@@ -16,6 +16,7 @@ type Item = {
   version: number;
   position: number;
   completedAt: string | null;
+  hiddenFromKanban: boolean;
   deletedAt: string | null;
   overdue: boolean;
   commentCount: number;
@@ -1008,15 +1009,110 @@ async function run() {
       assert.equal(after.version, assigned.version + 1);
       assert.equal(after.assignees.length, 0);
     }
+    const retentionProject = await makeProject("Completion retention");
+    const retentionPath = projects + "/" + retentionProject.id + "/tasks";
+    const retentionItems: Item[] = [];
+    for (const title of [
+      "Old completion",
+      "Recent completion",
+      "Still active",
+    ]) {
+      const response = await req(retentionPath, owner.token, { title });
+      assert.equal(response.status, 201);
+      retentionItems.push((await response.json()) as Item);
+    }
+    for (const item of retentionItems.slice(0, 2)) {
+      const response = await req(
+        retentionPath + "/" + item.id + "/transition",
+        owner.token,
+        { version: item.version, status: "DONE" },
+      );
+      assert.equal(response.status, 201);
+    }
+    const old = retentionItems[0]!,
+      recent = retentionItems[1]!;
+    await db.task.update({
+      where: { id: old.id },
+      data: { completedAt: new Date(Date.now() - 8 * 86400000) },
+    });
+    await db.task.update({
+      where: { id: recent.id },
+      data: { completedAt: new Date(Date.now() - 86400000) },
+    });
+    const all = (await (await req(retentionPath, owner.token)).json()) as {
+      items: Item[];
+      total: number;
+    };
+    assert.equal(all.total, 3);
+    assert.equal(
+      all.items.find((item) => item.id === old.id)!.hiddenFromKanban,
+      true,
+    );
+    assert.equal(
+      all.items.find((item) => item.id === recent.id)!.hiddenFromKanban,
+      false,
+    );
+    const board = (await (
+      await req(retentionPath + "?board=true&pageSize=1&page=2", owner.token)
+    ).json()) as { items: Item[]; total: number };
+    assert.equal(
+      board.total,
+      2,
+      "Kanban must filter before counting and pagination",
+    );
+    assert.equal(board.items[0]!.id, recent.id);
+    const done = (await (
+      await req(retentionPath + "?board=true&status=DONE", owner.token)
+    ).json()) as { items: Item[]; total: number };
+    assert.equal(done.total, 1);
+    assert.equal(done.items[0]!.id, recent.id);
+    assert.equal(
+      (await get(retentionPath + "/" + old.id)).hiddenFromKanban,
+      true,
+    );
+    const oldVersion = await get(retentionPath + "/" + old.id);
+    const reopenedResponse = await req(
+      retentionPath + "/" + old.id + "/transition",
+      owner.token,
+      { version: oldVersion.version, status: "TODO" },
+    );
+    assert.equal(reopenedResponse.status, 201);
+    const reopened = (await reopenedResponse.json()) as Item;
+    assert.equal(reopened.completedAt, null);
+    assert.equal(reopened.hiddenFromKanban, false);
+    assert.equal(
+      (
+        (await (
+          await req(retentionPath + "?board=true", owner.token)
+        ).json()) as { total: number }
+      ).total,
+      3,
+    );
+    const recompleted = await req(
+      retentionPath + "/" + old.id + "/transition",
+      owner.token,
+      { version: reopened.version, status: "DONE" },
+    );
+    assert.equal(recompleted.status, 201);
+    assert.equal(((await recompleted.json()) as Item).hiddenFromKanban, false);
+    assert.equal(
+      await db.task.count({ where: { projectId: retentionProject.id } }),
+      3,
+      "Hiding must not delete or archive tasks",
+    );
+    console.log(
+      "PASS: seven-day Kanban retention, unfiltered list/detail, accurate column pagination/counts and reopening/recompletion",
+    );
     console.log(
       "PASS: canonical task CRUD/soft-delete/restore, multiple assignees and permissions, creator/assignee edits, strict transitions/completion/reopen, invalid dates, overdue, optimistic edit/reorder concurrency, ordering rebalance, My Tasks/filter/pagination, tenant/project FK isolation, atomic moves, role demotion/member removal clearing assignments, assignment/removal race, archived writes denied, progress/dashboard exclude trash",
     );
   } finally {
     if (attachmentKey)
       await app.get(PrivateStorageService).remove(attachmentKey);
+    await app.close();
     await db.workspace.deleteMany({ where: { id: { in: wids } } });
     await db.user.deleteMany({ where: { id: { in: users } } });
-    await app.close();
+    await db.$disconnect();
   }
 }
 run().catch((e) => {

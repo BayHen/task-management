@@ -241,6 +241,9 @@ test("enterprise surfaces, navigation and responsive themes", async ({
     ]) {
       await page.goto(route);
       await expect(page.locator(".management-main")).toBeVisible();
+      await expect(page.locator(".management-main > .ui-skeleton")).toHaveCount(
+        0,
+      );
       await expect
         .poll(() =>
           page.evaluate(

@@ -8,6 +8,8 @@ import {
 import { PrismaService } from "./prisma.service";
 import { PermissionService } from "./permission.service";
 import { EmailService } from "./email.service";
+import { EmailOutboxService } from "./email-outbox.service";
+import { transactionalMail, emailLocale } from "./email-templates";
 import { ENV, Env } from "./config";
 import {
   input,
@@ -32,6 +34,7 @@ export class WorkspaceService {
     private readonly db: PrismaService,
     private readonly policy: PermissionService,
     private readonly mail: EmailService,
+    private readonly emailOutbox: EmailOutboxService,
     @Inject(ENV) private readonly env: Env,
   ) {}
   create(userId: string, body: unknown) {
@@ -257,7 +260,7 @@ export class WorkspaceService {
         await tx.auditLog.create({
           data: { workspaceId, actorId: userId, action: "invitation.created" },
         });
-        return tx.invitation.create({
+        const invitation = await tx.invitation.create({
           data: {
             email: data.email,
             role: data.role,
@@ -267,6 +270,24 @@ export class WorkspaceService {
             expiresAt: new Date(Date.now() + 72 * 3600000),
           },
         });
+        if (data.delivery === "EMAIL") {
+          const recipient = await tx.user.findUnique({
+            where: { email: data.email },
+          });
+          await this.emailOutbox.enqueue(
+            tx,
+            transactionalMail(
+              this.env,
+              "workspace-invitation",
+              emailLocale(recipient?.preferences),
+              data.email,
+              `${this.env.WEB_ORIGIN}/invitations#token=${token}`,
+              `invitation-${invitation.id}`,
+            ),
+            { invitationId: invitation.id, expiresAt: invitation.expiresAt },
+          );
+        }
+        return invitation;
       },
       { maxWait: 10000, timeout: 15000 },
     );
@@ -281,27 +302,7 @@ export class WorkspaceService {
         link: `${this.env.WEB_ORIGIN}/invitations#token=${token}`,
       };
     }
-    try {
-      await this.mail.send({
-        to: data.email,
-        subject: "TaskFlow · Workspace invitation / Lời mời tham gia",
-        text: `Join your workspace / Tham gia không gian làm việc: ${this.env.WEB_ORIGIN}/invitations#token=${token}`,
-        key: `invitation-${invite.id}`,
-      });
-      const result = await this.db.invitation.updateMany({
-        where: { id: invite.id, acceptedAt: null, revokedAt: null },
-        data: { deliveryStatus: "ACCEPTED_BY_PROVIDER" },
-      });
-      if (!result.count)
-        return { id: invite.id, deliveryStatus: "NO_LONGER_PENDING" };
-    } catch (error) {
-      await this.db.invitation.updateMany({
-        where: { id: invite.id, acceptedAt: null, revokedAt: null },
-        data: { deliveryStatus: "FAILED", revokedAt: new Date() },
-      });
-      throw error;
-    }
-    return { id: invite.id, deliveryStatus: "ACCEPTED_BY_PROVIDER" };
+    return { id: invite.id, deliveryStatus: "PENDING" };
   }
   revoke(workspaceId: string, userId: string, id: string) {
     input(uuid, id);

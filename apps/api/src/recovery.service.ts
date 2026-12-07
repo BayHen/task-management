@@ -3,7 +3,6 @@ import {
   Inject,
   Injectable,
   Logger,
-  OnModuleDestroy,
 } from "@nestjs/common";
 import * as argon2 from "argon2";
 import { randomInt } from "node:crypto";
@@ -11,6 +10,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { PrismaService } from "./prisma.service";
 import { EmailService } from "./email.service";
+import { EmailOutboxService } from "./email-outbox.service";
+import { transactionalMail, emailLocale } from "./email-templates";
 import { ENV, Env } from "./config";
 import { credentials, hashToken, newToken } from "./security";
 
@@ -25,84 +26,67 @@ export const recoveryReset = z
   .strict();
 const options = { maxWait: 10000, timeout: 10000 };
 @Injectable()
-export class RecoveryService implements OnModuleDestroy {
-  private readonly pending = new Set<Promise<void>>();
-  private processing = 0;
+export class RecoveryService {
   private readonly logger = new Logger(RecoveryService.name);
   constructor(
     private readonly db: PrismaService,
     private readonly mail: EmailService,
+    private readonly outbox: EmailOutboxService,
     @Inject(ENV) private readonly env: Env,
   ) {}
-  async onModuleDestroy() {
-    await Promise.all(this.pending);
-  }
   async request(body: unknown) {
     const parsed = recoveryRequest.safeParse(body);
     if (!parsed.success)
       throw new BadRequestException("Invalid recovery request");
     const started = Date.now(),
       floor = 250 + randomInt(100);
-    const token = newToken();
-    const reserved =
-      this.mail.available() && this.pending.size + this.processing < 20;
-    if (reserved) this.processing++;
     try {
-      if (reserved) {
-        const user = await this.db.user.findUnique({
-          where: { email: parsed.data.email },
-        });
-        if (user) {
-          const reset = await this.db.$transaction(async (tx) => {
-            await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id}::uuid FOR UPDATE`;
-            const latest = await tx.passwordResetToken.findFirst({
-              where: { userId: user.id },
-              orderBy: { createdAt: "desc" },
-            });
-            if (latest && latest.createdAt.getTime() > Date.now() - 5 * 60000)
-              return null;
-            await tx.passwordResetToken.updateMany({
-              where: { userId: user.id, consumedAt: null, revokedAt: null },
-              data: { revokedAt: new Date() },
-            });
-            return tx.passwordResetToken.create({
-              data: {
-                userId: user.id,
-                tokenHash: hashToken(token),
-                expiresAt: new Date(Date.now() + 15 * 60000),
-              },
-            });
-          }, options);
-          if (reset) {
-            // shortcut: bounded in-process delivery may be lost on restart; use a durable worker when delivery guarantees are required.
-            const sending = this.mail
-              .send({
-                to: user.email,
-                subject: "TaskFlow · Reset password / Đặt lại mật khẩu",
-                text: `Reset your password within 15 minutes / Đặt lại mật khẩu trong 15 phút: ${this.env.WEB_ORIGIN}/reset-password#token=${token}\nIf you did not request this, ignore this email / Nếu không yêu cầu, hãy bỏ qua thư này.`,
-                key: `password-reset-${reset.id}`,
-              })
-              .then(() => undefined)
-              .catch(async () => {
-                this.logger.warn("Password recovery delivery failed");
-                await this.db.passwordResetToken
-                  .updateMany({
-                    where: { id: reset.id, consumedAt: null, revokedAt: null },
-                    data: { revokedAt: new Date() },
-                  })
-                  .catch(() => undefined);
-              });
-            this.pending.add(sending);
-            void sending.finally(() => this.pending.delete(sending));
-          }
-        }
+      if (this.mail.available()) {
+        const token = newToken();
+        await this.db.$transaction(async (tx) => {
+          const user = await tx.user.findUnique({
+            where: { email: parsed.data.email },
+          });
+          if (!user) return;
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id}::uuid FOR UPDATE`;
+          const latest = await tx.passwordResetToken.findFirst({
+            where: { userId: user.id },
+            orderBy: { createdAt: "desc" },
+          });
+          if (
+            latest &&
+            !latest.revokedAt &&
+            latest.createdAt.getTime() > Date.now() - 5 * 60000
+          )
+            return;
+          await tx.passwordResetToken.updateMany({
+            where: { userId: user.id, consumedAt: null, revokedAt: null },
+            data: { revokedAt: new Date() },
+          });
+          const reset = await tx.passwordResetToken.create({
+            data: {
+              userId: user.id,
+              tokenHash: hashToken(token),
+              expiresAt: new Date(Date.now() + 15 * 60000),
+            },
+          });
+          await this.outbox.enqueue(
+            tx,
+            transactionalMail(
+              this.env,
+              "password-reset",
+              emailLocale(user.preferences),
+              user.email,
+              `${this.env.WEB_ORIGIN}/reset-password#token=${token}`,
+              `password-reset-${reset.id}`,
+            ),
+            { userId: user.id, resetId: reset.id, expiresAt: reset.expiresAt },
+          );
+        }, options);
       }
     } catch {
       this.logger.warn("Password recovery request could not be processed");
-    } finally {
-      if (reserved) this.processing--;
     }
-    // Provider latency and recipient existence do not control the public response.
     await delay(Math.max(0, floor - (Date.now() - started)));
     return { accepted: true, emailAvailable: this.mail.available() };
   }
@@ -144,10 +128,22 @@ export class RecoveryService implements OnModuleDestroy {
         where: { userId: current.userId, consumedAt: null, revokedAt: null },
         data: { revokedAt: now },
       });
-      await tx.user.update({
+      const user = await tx.user.update({
         where: { id: current.userId },
         data: { passwordHash },
       });
+      await this.outbox.enqueue(
+        tx,
+        transactionalMail(
+          this.env,
+          "password-changed",
+          emailLocale(user.preferences),
+          user.email,
+          `${this.env.WEB_ORIGIN}/forgot-password`,
+          `password-changed-${current.id}`,
+        ),
+        { userId: user.id },
+      );
       await tx.$queryRaw`SELECT id FROM "Session" WHERE "userId"=${current.userId}::uuid ORDER BY "createdAt", id FOR UPDATE`;
       await tx.session.updateMany({
         where: { userId: current.userId, revokedAt: null },
