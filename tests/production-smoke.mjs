@@ -21,9 +21,21 @@ const password = randomBytes(20).toString("hex"),
   origin = `https://127.0.0.1:${port}`;
 const certDir = resolve(`.test-build/tls-${suffix}`);
 await mkdir(certDir, { recursive: true });
+const smokeEnvironment = {
+  POSTGRES_PASSWORD: password,
+  DATABASE_URL: `postgresql://taskflow:${password}@postgres:5432/taskflow`,
+  JWT_SECRET: randomBytes(48).toString("hex"),
+  WEB_ORIGIN: origin,
+  TASKFLOW_HTTPS_PORT: String(port),
+  TASKFLOW_HTTP_PORT: "0",
+  TASKFLOW_TLS_DIR: certDir.replaceAll("\\", "/"),
+};
+const dockerEnvironment = { ...process.env, ...smokeEnvironment };
 await writeFile(
   envFile,
-  `POSTGRES_PASSWORD=${password}\nDATABASE_URL=postgresql://taskflow:${password}@postgres:5432/taskflow\nJWT_SECRET=${randomBytes(48).toString("hex")}\nWEB_ORIGIN=${origin}\nTASKFLOW_HTTPS_PORT=${port}\nTASKFLOW_HTTP_PORT=0\nTASKFLOW_TLS_DIR=${certDir.replaceAll("\\", "/")}\n`,
+  Object.entries(smokeEnvironment)
+    .map(([key, value]) => `${key}=${value}\n`)
+    .join(""),
   { mode: 0o600 },
 );
 const args = [
@@ -41,6 +53,7 @@ const args = [
 ];
 function compose(...command) {
   return execFileSync("docker", [...args, ...command], {
+    env: dockerEnvironment,
     encoding: "utf8",
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -50,6 +63,7 @@ function compose(...command) {
 async function run(command) {
   await new Promise((resolve, reject) => {
     const child = spawn("docker", [...args, ...command], {
+      env: dockerEnvironment,
       windowsHide: true,
       stdio: "inherit",
     });
@@ -97,7 +111,24 @@ async function ready(path = "/api/health/ready") {
   throw new Error("Container readiness timed out");
 }
 try {
-  await run(["config", "--quiet"]);
+  const configuration = JSON.parse(compose("config", "--format", "json"));
+  assert.ok(
+    ["migrate", "api", "worker"].every(
+      (service) =>
+        configuration.services[service].environment.DATABASE_URL ===
+        smokeEnvironment.DATABASE_URL,
+    ),
+    "Smoke containers must use the isolated PostgreSQL service regardless of inherited environment",
+  );
+  assert.ok(
+    ["api", "worker"].every(
+      (service) =>
+        configuration.services[service].environment.JWT_SECRET ===
+          smokeEnvironment.JWT_SECRET &&
+        configuration.services[service].environment.WEB_ORIGIN === origin,
+    ),
+    "Smoke authentication must use isolated test settings",
+  );
   await run(["build"]);
   execFileSync(
     "docker",
@@ -370,22 +401,17 @@ try {
     "--exit-on-error",
     "/tmp/taskflow-smoke.dump",
   );
-  const count = execFileSync(
-    "docker",
-    [
-      ...args,
-      "exec",
-      "-T",
-      "postgres",
-      "psql",
-      "-U",
-      "taskflow",
-      "-d",
-      "smoke_restore_test",
-      "-Atc",
-      'SELECT count(*) FROM "Workspace"',
-    ],
-    { encoding: "utf8", windowsHide: true },
+  const count = compose(
+    "exec",
+    "-T",
+    "postgres",
+    "psql",
+    "-U",
+    "taskflow",
+    "-d",
+    "smoke_restore_test",
+    "-Atc",
+    'SELECT count(*) FROM "Workspace"',
   ).trim();
   assert.equal(count, "2");
   compose("stop", "postgres");
