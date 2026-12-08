@@ -108,8 +108,9 @@ async function ready(path = "/api/health/ready") {
     }
     await setTimeout(500);
   }
-  throw new Error("Container readiness timed out");
+  throw new Error(`Container readiness timed out: ${path}`);
 }
+let reservedWebAddress = false;
 try {
   const configuration = JSON.parse(compose("config", "--format", "json"));
   assert.ok(
@@ -338,7 +339,61 @@ try {
       "Database services must not publish host ports",
     );
   }
-  compose("restart", "api", "web", "worker");
+  const webContainer = compose("ps", "-q", "web").trim();
+  const oldWebAddress = execFileSync(
+    "docker",
+    [
+      "inspect",
+      webContainer,
+      "--format",
+      `{{(index .NetworkSettings.Networks "${project}_backend").IPAddress}}`,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  ).trim();
+  compose("stop", "web");
+  compose("rm", "-f", "web");
+  // Occupy the old address so recovery cannot pass by accidentally reusing it.
+  execFileSync(
+    "docker",
+    [
+      "run",
+      "-d",
+      "--name",
+      `${project}-old-web-ip`,
+      "--label",
+      `com.docker.compose.project=${project}`,
+      "--label",
+      "com.docker.compose.service=ip-reservation",
+      "--network",
+      `${project}_backend`,
+      "--ip",
+      oldWebAddress,
+      "--entrypoint",
+      "sleep",
+      "taskflow-api:local",
+      "300",
+    ],
+    { windowsHide: true, stdio: "pipe" },
+  );
+  reservedWebAddress = true;
+  compose("up", "-d", "--no-deps", "--wait", "web");
+  const newWebContainer = compose("ps", "-q", "web").trim();
+  const newWebAddress = execFileSync(
+    "docker",
+    [
+      "inspect",
+      newWebContainer,
+      "--format",
+      `{{(index .NetworkSettings.Networks "${project}_backend").IPAddress}}`,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  ).trim();
+  assert.notEqual(
+    newWebAddress,
+    oldWebAddress,
+    "Regression must change the web upstream IP",
+  );
+  compose("restart", "api", "worker");
   await ready();
   assert.equal(
     await (await request(attachmentPath, { token })).text(),
@@ -427,12 +482,22 @@ try {
   compose("start", "redis");
   await ready();
   console.log(
-    "PASS: production container builds, migrations, proxy/web/API/worker connectivity, secure sessions, private uploads, search/export, non-root runtime, unpublished DB ports, restart persistence and synthetic backup/restore; locally trusted TLS/redirect and Redis recovery; public TLS and live providers remain external",
+    "PASS: production container builds, migrations, proxy/web/API/worker connectivity, secure sessions, private uploads, search/export, non-root runtime, unpublished DB ports, restart persistence, upstream DNS after IP change and synthetic backup/restore; locally trusted TLS/redirect and Redis recovery; public TLS and live providers remain external",
   );
 } catch (error) {
   try {
     console.error(
-      compose("logs", "--tail", "35", "migrate", "api", "web", "proxy"),
+      compose("ps", "--all"),
+      compose(
+        "logs",
+        "--tail",
+        "35",
+        "migrate",
+        "api",
+        "worker",
+        "web",
+        "proxy",
+      ),
     );
   } catch {
     /* The original failure remains authoritative. */
@@ -440,6 +505,11 @@ try {
   throw error;
 } finally {
   assert.match(project, /^taskflow-smoke-[a-f0-9]{8}$/);
+  if (reservedWebAddress)
+    execFileSync("docker", ["rm", "-f", `${project}-old-web-ip`], {
+      windowsHide: true,
+      stdio: "pipe",
+    });
   await run(["down", "-v", "--remove-orphans"]);
   await unlink(envFile);
   await rm(certDir, { recursive: true, force: true });

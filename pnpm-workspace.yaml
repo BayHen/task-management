@@ -16,3 +16,4 @@ overrides:
   deepmerge-ts: ^8.0.0
   effect: ^3.22.1
   ws: 8.23.1
+  "exceljs>unzipper": 0.12.4
