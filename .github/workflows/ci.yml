@@ -57,7 +57,11 @@ jobs:
       - run: pnpm db:migrate
       - run: pnpm format:source
       - run: pnpm validate
-      - run: pnpm test:integration
+      - name: Integration tests
+        shell: bash
+        run: |
+          mkdir -p .test-build
+          pnpm test:integration 2>&1 | tee .test-build/integration.log
         timeout-minutes: 10
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:browser
@@ -69,3 +73,15 @@ jobs:
       - run: pnpm test:containers
       - name: Audit dependencies (high/critical gate; assessed moderate uuid advisory remains visible)
         run: pnpm audit --prod --audit-level high --json
+      - name: Upload failed validation diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .test-build/integration.log
+            .test-build/browser-results.json
+            .test-build/browser-*/
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 7

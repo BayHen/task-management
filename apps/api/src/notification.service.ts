@@ -214,6 +214,11 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
 
   private async closeWorker(force = false) {
     await this.worker?.close(force);
+    if (force && this.queue) {
+      // Do not wait for Redis QUIT when force-closing a recovering connection.
+      const client = await this.queue.client.catch(() => undefined);
+      client?.disconnect();
+    }
     await this.queue?.close();
     this.worker = undefined;
     this.queue = undefined;

@@ -31,12 +31,14 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.target }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target }}
       - name: Record immutable image identifiers and artifact checksum
+        working-directory: /tmp
         env:
           IMAGE_ID: ${{ steps.image.outputs.imageid }}
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
-          printf '%s\n' "$IMAGE_ID" "$IMAGE_DIGEST" > /tmp/taskflow-${{ matrix.target }}.image-id
-          sha256sum /tmp/taskflow-${{ matrix.target }}.tar > /tmp/taskflow-${{ matrix.target }}.sha256
+          printf '%s\n' "$IMAGE_ID" "$IMAGE_DIGEST" > taskflow-${{ matrix.target }}.image-id
+          sha256sum taskflow-${{ matrix.target }}.tar > taskflow-${{ matrix.target }}.sha256
+          sha256sum --check taskflow-${{ matrix.target }}.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: taskflow-${{ matrix.target }}-${{ github.sha }}

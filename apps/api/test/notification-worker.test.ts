@@ -10,7 +10,7 @@ import { parseEnv } from "../src/config";
 vi.mock("bullmq", () => ({
   Queue: vi.fn(
     class {
-      client = Promise.resolve({ status: "ready" });
+      client = Promise.resolve({ status: "ready", disconnect: vi.fn() });
       waitUntilReady = vi.fn(async () => undefined);
       on = vi.fn();
       upsertJobScheduler = vi.fn(async () => undefined);
@@ -212,7 +212,29 @@ it("closes an idle worker without waiting for the BullMQ polling loop", async ()
   vi.mocked(worker.close).mockImplementation(async (force) => {
     if (!force) await new Promise<void>(() => {});
   });
+  const queue = vi.mocked(Queue).mock.instances[0]!;
+  const client = await queue.client;
+  vi.mocked(queue.close).mockImplementation(async () => {
+    expect(client.disconnect).toHaveBeenCalledOnce();
+  });
   await service.onModuleDestroy();
   expect(worker.pause).toHaveBeenCalledWith(true);
   expect(worker.close).toHaveBeenCalledWith(true);
 }, 1000);
+
+it("closes the queue even when its Redis readiness has failed", async () => {
+  const service = new NotificationService(
+    {} as PrismaService,
+    {} as PermissionService,
+    {} as EmailService,
+    { REDIS_URL: "redis://localhost" } as ReturnType<typeof parseEnv>,
+  );
+  service.onModuleInit();
+  await vi.waitFor(async () => expect(await service.workerReady()).toBe(true));
+  const queue = vi.mocked(Queue).mock.instances[0]!;
+  Object.defineProperty(queue, "client", {
+    value: Promise.reject(new Error("Redis unavailable")),
+  });
+  await service.onModuleDestroy();
+  expect(queue.close).toHaveBeenCalledOnce();
+});
