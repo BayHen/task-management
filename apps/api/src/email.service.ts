@@ -5,7 +5,7 @@ import {
 } from "@nestjs/common";
 import { Resend } from "resend";
 import { z } from "zod";
-import { ENV, Env } from "./config";
+import { ENV, Env, senderMailbox } from "./config";
 
 export const mailSchema = z.object({
   to: z.email(),
@@ -52,10 +52,19 @@ export class EmailService {
     if (!this.available()) throw new EmailDeliveryError(false);
     const parsed = mailSchema.safeParse(mail);
     if (!parsed.success) throw new EmailDeliveryError(false);
+    if (
+      this.env.RESEND_SANDBOX_ENABLED &&
+      (this.env.TASKFLOW_ENV !== "stg" ||
+        senderMailbox(this.env.EMAIL_FROM!) !== "onboarding@resend.dev" ||
+        !this.env.RESEND_SANDBOX_RECIPIENTS.includes(mail.to.toLowerCase()))
+    )
+      throw new EmailDeliveryError(false);
     try {
       const result = await this.client.emails.send(
         {
-          from: `${this.env.EMAIL_FROM_NAME} <${this.env.EMAIL_FROM}>`,
+          from: this.env.EMAIL_FROM!.includes("<")
+            ? this.env.EMAIL_FROM!
+            : `${this.env.EMAIL_FROM_NAME} <${senderMailbox(this.env.EMAIL_FROM!)!}>`,
           to: [mail.to],
           subject: mail.subject,
           ...(this.env.EMAIL_REPLY_TO

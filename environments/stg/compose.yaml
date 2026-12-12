@@ -6,3 +6,10 @@ include:
         ../../infrastructure/docker/compose.vps.yaml,
       ]
     project_directory: ../..
+services:
+  api:
+    environment: &sandbox-environment
+      RESEND_SANDBOX_ENABLED: ${RESEND_SANDBOX_ENABLED:-false}
+      RESEND_SANDBOX_RECIPIENTS: ${RESEND_SANDBOX_RECIPIENTS-}
+  worker:
+    environment: *sandbox-environment

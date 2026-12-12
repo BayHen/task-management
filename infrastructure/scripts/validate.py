@@ -28,6 +28,38 @@ def read_env(path):
     return values
 
 
+MAILBOX = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"
+DISPLAY_NAME = r'(?:[^<>@,;:"\\()]+|"[^"\\]+")'
+
+
+def parse_sender(value):
+    require(not re.search(r"[\x00-\x1f\x7f]", value), "Invalid sender address")
+    match = re.fullmatch(r"(?:(" + DISPLAY_NAME + r") <(" + MAILBOX + r")>|(" + MAILBOX + r"))", value)
+    require(match is not None, "Exactly one valid sender address required")
+    require(not match.group(1) or match.group(1).replace('"', '').strip(), "Invalid sender display name")
+    mailbox = match.group(2) or match.group(3)
+    require(len(mailbox) <= 254 and len(mailbox.split("@")[0]) <= 64, "Invalid sender address")
+    return mailbox.lower()
+
+
+def validate_email(target, values):
+    sender = parse_sender(values.get("EMAIL_FROM", ""))
+    name = values.get("EMAIL_FROM_NAME", "TaskFlow").strip()
+    require(1 <= len(name) <= 80, "Invalid sender display name")
+    parse_sender(name + " <sender@example.test>")
+    enabled = values.get("RESEND_SANDBOX_ENABLED", "false")
+    recipients = values.get("RESEND_SANDBOX_RECIPIENTS", "")
+    require(enabled in ("true", "false"), "Invalid sandbox opt-in")
+    if enabled == "true":
+        require(target == "stg" and sender == "onboarding@resend.dev", "Sandbox requires STG and the Resend sandbox sender")
+        require(bool(recipients), "Explicit sandbox recipients required")
+        for recipient in recipients.split(","):
+            require(parse_sender(recipient) == recipient.lower(), "Sandbox recipients must be bare mailboxes")
+    else:
+        require(not recipients, "Sandbox recipients require STG sandbox opt-in")
+        require(sender.split("@")[1] != "resend.dev", "Custom sender domain required; verify it with Resend")
+
+
 def validate_environment(target, values):
     require(target in ("stg", "prod"), "Remote DEV is prohibited")
     require(values.get("TASKFLOW_ENV") == target, "Environment mismatch")
@@ -46,8 +78,8 @@ def validate_environment(target, values):
             and not origin.hostname.endswith(".example.com"), "Set an owned HTTPS hostname")
     require(values.get("TRUST_PROXY_HOPS") == "1", "Exactly one trusted application proxy required")
     require(re.fullmatch(r"[\w-]+\.apps\.googleusercontent\.com", values.get("GOOGLE_CLIENT_ID", "")), "Google client ID required")
-    require(values.get("RESEND_API_KEY", "").startswith("re_") and "@" in values.get("EMAIL_FROM", "")
-            and not values["EMAIL_FROM"].endswith("@resend.dev"), "Verified Resend sender required")
+    require(values.get("RESEND_API_KEY", "").startswith("re_"), "Resend API key required")
+    validate_email(target, values)
     require(values.get("RESEND_WEBHOOK_SECRET", "").startswith("whsec_")
             and values.get("RESEND_TEMPLATE_PREFIX") == "taskflow-" + target, "Environment-specific Resend configuration required")
 

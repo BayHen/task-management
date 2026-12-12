@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as temporary:
     uploads.mkdir()
     (uploads / "fixture.txt").write_text("synthetic-persistent-upload")
     config = {"services": {
-        "postgres": {"image": image, "environment": {"POSTGRES_USER": "fixture", "POSTGRES_DB": "fixture", "POSTGRES_PASSWORD": secrets.token_hex(32)}, "healthcheck": {"test": ["CMD", "pg_isready", "-U", "fixture"], "interval": "2s", "timeout": "2s", "retries": 30}},
+        "postgres": {"image": image, "environment": {"POSTGRES_USER": "fixture", "POSTGRES_DB": "fixture", "POSTGRES_PASSWORD": secrets.token_hex(32)}, "healthcheck": {"test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fixture"], "interval": "2s", "timeout": "2s", "retries": 30}},
         "api": {"image": image, "entrypoint": ["sleep", "infinity"], "volumes": [{"type": "bind", "source": str(uploads), "target": "/data/uploads", "read_only": True}]},
         "worker": {"image": image, "entrypoint": ["sleep", "infinity"]},
     }}
