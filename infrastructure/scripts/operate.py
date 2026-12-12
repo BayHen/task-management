@@ -38,8 +38,24 @@ def paused_writers(compose):
 
 def nro_snapshot():
     # Selected fields only: full inspect would expose unrelated secrets.
-    result = run(["docker", "inspect", "--format", '{{json .State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}} {{.Id}} {{.State.StartedAt}} {{json .NetworkSettings.Ports}}', *NRO], capture_output=True, text=True).stdout
-    require(len(result.splitlines()) == 4 and all(line.startswith("true ") and "unhealthy" not in line for line in result.splitlines()), "NRO is not healthy")
+    template = ('[{{json .Name}},{{json .Id}},{{json .State.Running}},'
+                '{{json .State.Restarting}},{{json .State.Status}},{{json .RestartCount}},'
+                '{{json .State.StartedAt}},{{with index .State "Health"}}{{json .Status}}'
+                '{{else}}null{{end}},{{json .NetworkSettings.Ports}}]')
+    result = run(["docker", "inspect", "--format", template, *NRO], capture_output=True, text=True).stdout
+    try:
+        records = [json.loads(line) for line in result.splitlines()]
+        require(len(records) == len(NRO), "Incomplete NRO inspection")
+        for name, record in zip(NRO, records):
+            require(isinstance(record, list) and len(record) == 9, "Invalid NRO inspection")
+            container, identity, running, restarting, status, restarts, started, health, ports = record
+            require(container == "/" + name and isinstance(identity, str) and bool(identity)
+                    and running is True and restarting is False and status == "running"
+                    and type(restarts) is int and restarts >= 0
+                    and isinstance(started, str) and bool(started)
+                    and health in (None, "healthy") and isinstance(ports, dict), "NRO is not healthy")
+    except (json.JSONDecodeError, TypeError):
+        raise ValueError("Invalid NRO inspection") from None
     run(["curl", "--fail", "--silent", "--output", "/dev/null", "--max-time", "10", "http://127.0.0.1:8080/"])
     import socket
     with socket.create_connection(("127.0.0.1", 14445), timeout=5):

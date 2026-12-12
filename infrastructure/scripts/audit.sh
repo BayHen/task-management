@@ -14,7 +14,7 @@ docker ps --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
 docker network ls
 docker volume ls
 for name in nro-web nro-server teamobi-nro-ddns-1 teamobi-nro-db-1; do
-  docker inspect --format '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}} {{json .NetworkSettings.Ports}} {{range .Mounts}}{{.Type}}:{{.Source}}:{{.Destination}} {{end}}' "$name"
+  docker inspect --format '{{.Name}} {{.Id}} {{.State.Status}} restarting={{.State.Restarting}} restarts={{.RestartCount}} started={{.State.StartedAt}} {{with index .State "Health"}}{{.Status}}{{else}}no-healthcheck{{end}} {{json .NetworkSettings.Ports}} {{range .Mounts}}{{.Type}}:{{.Source}}:{{.Destination}} {{end}}' "$name"
 done
 docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}'
 ss -lntup
