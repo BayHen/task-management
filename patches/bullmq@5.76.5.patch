@@ -1,0 +1,34 @@
+diff --git a/dist/cjs/classes/worker.js b/dist/cjs/classes/worker.js
+index 99a8d74a81e5647cce1519c0cb80cec82fbbf31a..dcdb0ce36a29f493b695391e773a4dd7db74ab9f 100644
+--- a/dist/cjs/classes/worker.js
++++ b/dist/cjs/classes/worker.js
+@@ -869,6 +869,12 @@ class Worker extends queue_base_1.QueueBase {
+             }
+             catch (err) {
+                 (_a = opts.span) === null || _a === void 0 ? void 0 : _a.recordException(err.message);
++                if (this.closing || this.closed) {
++                    if (opts.onlyEmitError) {
++                        return;
++                    }
++                    throw err;
++                }
+                 if ((0, utils_1.isNotConnectionError)(err)) {
+                     // Emit error when not paused or closing; optionally swallow (no throw) when opts.onlyEmitError is set.
+                     if (!this.paused && !this.closing) {
+diff --git a/dist/esm/classes/worker.js b/dist/esm/classes/worker.js
+index 3166019d3fb8512c841297095f34a17428db8f2a..bb44e0fb4420f448e026856b94d924ec77a6ea1a 100644
+--- a/dist/esm/classes/worker.js
++++ b/dist/esm/classes/worker.js
+@@ -866,6 +866,12 @@ export class Worker extends QueueBase {
+             }
+             catch (err) {
+                 (_a = opts.span) === null || _a === void 0 ? void 0 : _a.recordException(err.message);
++                if (this.closing || this.closed) {
++                    if (opts.onlyEmitError) {
++                        return;
++                    }
++                    throw err;
++                }
+                 if (isNotConnectionError(err)) {
+                     // Emit error when not paused or closing; optionally swallow (no throw) when opts.onlyEmitError is set.
+                     if (!this.paused && !this.closing) {
