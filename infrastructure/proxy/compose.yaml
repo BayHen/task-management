@@ -1,0 +1,24 @@
+name: taskflow-gateway
+services:
+  caddy:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    platform: linux/amd64
+    network_mode: host
+    environment:
+      STG_HOST: ${STG_HOST:?Set STG_HOST}
+      PROD_HOST: ${PROD_HOST:?Set PROD_HOST}
+      STG_ALLOWED_CIDR: ${STG_ALLOWED_CIDR:?Set staging allowlist}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - configuration:/config
+    restart: unless-stopped
+    mem_limit: 192m
+    cpus: 0.25
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+volumes:
+  certificates:
+  configuration:

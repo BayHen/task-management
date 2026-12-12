@@ -5,6 +5,54 @@ import { OperationsService } from "../src/operations.service";
 import { NotificationService } from "../src/notification.service";
 import { correlationId, requestLog } from "../src/operational";
 import { PrismaService } from "../src/prisma.service";
+import { AuthController } from "../src/controllers";
+import { AuthService } from "../src/auth.service";
+import { GoogleIdentityService } from "../src/google-identity.service";
+import { Env } from "../src/config";
+import { AuthRequest } from "../src/guards";
+import type { Response } from "express";
+
+it.each(["stg", "prod"] as const)(
+  "uses host-only %s cookies and rejects sibling-environment refresh cookies",
+  async (target) => {
+    const auth = {
+      login: vi.fn().mockResolvedValue({
+        refreshToken: "synthetic",
+        accessToken: "access",
+      }),
+      refresh: vi.fn(),
+    };
+    const controller = new AuthController(
+      auth as unknown as AuthService,
+      {} as PrismaService,
+      {} as GoogleIdentityService,
+      { NODE_ENV: "production", TASKFLOW_ENV: target } as Env,
+    );
+    const response = { cookie: vi.fn() };
+    await controller.login({}, response as unknown as Response);
+    expect(response.cookie).toHaveBeenCalledWith(
+      `__Host-taskflow_${target}_refresh`,
+      "synthetic",
+      {
+        httpOnly: true,
+        secure: true,
+        sameSite: "strict",
+        path: "/",
+        maxAge: 7 * 86400000,
+      },
+    );
+    const other = target === "stg" ? "prod" : "stg";
+    await expect(
+      controller.refresh(
+        {
+          cookies: { [`__Host-taskflow_${other}_refresh`]: "synthetic" },
+        } as unknown as AuthRequest,
+        response as unknown as Response,
+      ),
+    ).rejects.toThrow();
+    expect(auth.refresh).not.toHaveBeenCalled();
+  },
+);
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();

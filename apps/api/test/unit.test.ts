@@ -73,6 +73,31 @@ describe("security boundaries", () => {
 });
 
 describe("deployment environment validation", () => {
+  it("isolates VPS database identities, queue configuration and provider settings", () => {
+    const deployed = {
+      TASKFLOW_ENV: "stg",
+      NODE_ENV: "production",
+      TRUST_PROXY_HOPS: "1",
+      DATABASE_URL: `postgresql://taskflow_stg:${"a".repeat(64)}@postgres:5432/taskflow_stg?connection_limit=5`,
+      REDIS_URL: `redis://:${"b".repeat(64)}@redis:6379`,
+      WEB_ORIGIN: "https://stg.taskflow.test",
+      JWT_SECRET: "c".repeat(96),
+      GOOGLE_CLIENT_ID: "synthetic.apps.googleusercontent.com",
+      RESEND_API_KEY: "re_synthetic_test_only",
+      EMAIL_FROM: "test@taskflow.test",
+      RESEND_WEBHOOK_SECRET: "whsec_c3ludGhldGlj",
+      RESEND_TEMPLATE_PREFIX: "taskflow-stg",
+    };
+    expect(parseEnv(deployed).TASKFLOW_ENV).toBe("stg");
+    for (const overrides of [
+      { TASKFLOW_ENV: "prod" },
+      { NODE_ENV: "development" },
+      { REDIS_URL: "redis://redis:6379" },
+      { GOOGLE_CLIENT_ID: "" },
+      { RESEND_TEMPLATE_PREFIX: "taskflow-prod" },
+    ])
+      expect(() => parseEnv({ ...deployed, ...overrides })).toThrow();
+  });
   const valid = {
     DATABASE_URL: "postgresql://localhost/taskflow_test",
     REDIS_URL: "redis://localhost:6379",

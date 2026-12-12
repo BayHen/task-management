@@ -9,6 +9,7 @@ const schema = z
       .enum(["development", "test", "production"])
       .default("development"),
     SERVICE_ROLE: z.enum(["combined", "api", "worker"]).default("combined"),
+    TASKFLOW_ENV: z.enum(["dev", "stg", "prod"]).optional(),
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
     TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(2).default(0),
     WEB_ORIGIN: webOrigin,
@@ -89,6 +90,44 @@ const schema = z
       .refine((v) => !v.startsWith("replace-"), "Generate a random JWT secret"),
   })
   .superRefine((env, ctx) => {
+    if (env.TASKFLOW_ENV === "stg" || env.TASKFLOW_ENV === "prod") {
+      const database = new URL(env.DATABASE_URL);
+      const redis = new URL(env.REDIS_URL);
+      if (
+        env.NODE_ENV !== "production" ||
+        database.hostname !== "postgres" ||
+        database.username !== `taskflow_${env.TASKFLOW_ENV}` ||
+        database.pathname !== `/taskflow_${env.TASKFLOW_ENV}` ||
+        !/^[a-f0-9]{64,}$/.test(decodeURIComponent(database.password)) ||
+        redis.hostname !== "redis" ||
+        !/^[a-f0-9]{64,}$/.test(decodeURIComponent(redis.password)) ||
+        !/^[a-f0-9]{96,}$/.test(env.JWT_SECRET) ||
+        env.TRUST_PROXY_HOPS !== 1
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["TASKFLOW_ENV"],
+          message:
+            "Deployment environment, private services and secrets must match",
+        });
+      for (const field of [
+        "GOOGLE_CLIENT_ID",
+        "RESEND_API_KEY",
+        "EMAIL_FROM",
+      ] as const)
+        if (!env[field])
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: "Provider configuration required for VPS deployment",
+          });
+      if (env.RESEND_TEMPLATE_PREFIX !== `taskflow-${env.TASKFLOW_ENV}`)
+        ctx.addIssue({
+          code: "custom",
+          path: ["RESEND_TEMPLATE_PREFIX"],
+          message: "Environment-specific email prefix required",
+        });
+    }
     if (!!env.RESEND_API_KEY !== !!env.EMAIL_FROM)
       ctx.addIssue({
         code: "custom",

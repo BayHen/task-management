@@ -61,6 +61,7 @@ it("schedules durable jobs, routes work and closes Redis resources", async () =>
   await service.onModuleInit();
   await vi.waitFor(async () => expect(await service.workerReady()).toBe(true));
   expect(Queue).toHaveBeenCalledWith("taskflow-notifications", {
+    prefix: "bull",
     connection: expect.objectContaining({
       url: "rediss://worker:p%40ss@localhost:6380/2",
       connectTimeout: 1000,
@@ -96,6 +97,37 @@ it("schedules durable jobs, routes work and closes Redis resources", async () =>
   expect(vi.mocked(Worker).mock.instances[0]!.close).toHaveBeenCalledOnce();
   expect(queue.close).toHaveBeenCalledOnce();
 });
+
+it.each(["stg", "prod"] as const)(
+  "uses a dedicated %s queue prefix for producer and worker",
+  async (target) => {
+    const service = new NotificationService(
+      {} as PrismaService,
+      {} as PermissionService,
+      {} as EmailService,
+      {
+        TASKFLOW_ENV: target,
+        REDIS_URL: "redis://localhost",
+        SERVICE_ROLE: "worker",
+        EMAIL_WORKER_CONCURRENCY: 1,
+      } as ReturnType<typeof parseEnv>,
+    );
+    service.onModuleInit();
+    await vi.waitFor(async () =>
+      expect(await service.workerReady()).toBe(true),
+    );
+    expect(Queue).toHaveBeenCalledWith(
+      "taskflow-notifications",
+      expect.objectContaining({ prefix: `taskflow-${target}` }),
+    );
+    expect(Worker).toHaveBeenCalledWith(
+      "taskflow-notifications",
+      expect.any(Function),
+      expect.objectContaining({ prefix: `taskflow-${target}` }),
+    );
+    await service.onModuleDestroy();
+  },
+);
 
 it("propagates database failure for job retry and releases the local busy guard", async () => {
   const transaction = vi

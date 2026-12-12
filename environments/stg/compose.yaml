@@ -1,8 +1,8 @@
 name: taskflow-stg
-services:
-  api:
-    environment:
-      TASKFLOW_ENV: stg
-  worker:
-    environment:
-      TASKFLOW_ENV: stg
+include:
+  - path:
+      [
+        ../../compose.production.yaml,
+        ../../infrastructure/docker/compose.vps.yaml,
+      ]
+    project_directory: ../..

@@ -1,4 +1,5 @@
 node_modules/
+.pnpm-store/
 .next/
 dist/
 .turbo/
@@ -10,3 +11,9 @@ coverage/
 *.log
 .test-build/
 .private-uploads/
+__pycache__/
+*.pyc
+*.pem
+*.key
+*.enc
+*.enc.mac

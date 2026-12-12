@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Explicit, environment-scoped VPS operations; no automatic database rollback."""
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from validate import read_env, require, validate_environment, validate_manifest
+
+ROOT = Path(__file__).resolve().parents[2]
+NRO = ["nro-web", "nro-server", "teamobi-nro-ddns-1", "teamobi-nro-db-1"]
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+
+@contextmanager
+def paused_writers(compose):
+    services = run([*compose, "ps", "--status", "running", "--services", "api", "worker"], capture_output=True, text=True).stdout.split()
+    try:
+        if services:
+            run([*compose, "stop", *services])
+        yield
+    finally:
+        if services:
+            run([*compose, "start", *services])
+
+
+def nro_snapshot():
+    # Selected fields only: full inspect would expose unrelated secrets.
+    result = run(["docker", "inspect", "--format", '{{json .State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}} {{.Id}} {{.State.StartedAt}} {{json .NetworkSettings.Ports}}', *NRO], capture_output=True, text=True).stdout
+    require(len(result.splitlines()) == 4 and all(line.startswith("true ") and "unhealthy" not in line for line in result.splitlines()), "NRO is not healthy")
+    run(["curl", "--fail", "--silent", "--output", "/dev/null", "--max-time", "10", "http://127.0.0.1:8080/"])
+    import socket
+    with socket.create_connection(("127.0.0.1", 14445), timeout=5):
+        pass
+    return result
+
+
+def backup(compose, target, destination, key_file):
+    require(key_file.is_file() and (os.name == "nt" or key_file.stat().st_mode & 0o077 == 0), "Private backup key file required")
+    require(len(key_file.read_bytes().strip()) >= 48, "Strong backup key required")
+    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    require(len(list(destination.glob("*.tar.enc"))) < 14, "Backup retention limit reached; verify off-host copies before authorized removal")
+    require(shutil.disk_usage(destination).free >= 5 * 1024 ** 3, "Insufficient backup disk reserve")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    encrypted = destination / (stamp + ".tar.enc")
+    # Quiesce this environment's writers so DB rows and uploaded files share a stable boundary.
+    with paused_writers(compose), tempfile.TemporaryDirectory(dir=destination) as temporary:
+        temporary = Path(temporary)
+        for filename, command in (
+            ("database.dump", ["exec", "-T", "postgres", "sh", "-ec", 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc']),
+            ("uploads.tar", ["run", "--rm", "--no-deps", "-T", "--entrypoint", "tar", "api", "-C", "/data/uploads", "-cf", "-", "."]),
+        ):
+            with (temporary / filename).open("wb") as output:
+                run([*compose, *command], stdout=output)
+        with (temporary / "database.dump").open("rb") as source:
+            run([*compose, "exec", "-T", "postgres", "pg_restore", "--list"], stdin=source, stdout=subprocess.DEVNULL)
+        checksums = {name: hashlib.file_digest((temporary / name).open("rb"), "sha256").hexdigest() for name in ("database.dump", "uploads.tar")}
+        (temporary / "checksums.json").write_text(json.dumps({"environment": target, "files": checksums}))
+        archive = temporary / "backup.tar"
+        run(["tar", "-C", str(temporary), "-cf", str(archive), "database.dump", "uploads.tar", "checksums.json"])
+        try:
+            run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-salt", "-in", str(archive), "-out", str(encrypted), "-pass", "file:" + str(key_file)])
+            # HMAC authenticates the ciphertext before any decrypt/restore.
+            import hmac
+            digest = hmac.new(key_file.read_bytes(), digestmod="sha256")
+            with encrypted.open("rb") as source:
+                while chunk := source.read(1024 * 1024):
+                    digest.update(chunk)
+            encrypted.with_suffix(".enc.mac").write_text(digest.hexdigest())
+        except BaseException:
+            encrypted.unlink(missing_ok=True)
+            raise
+    return encrypted
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["deploy", "rollback", "backup", "status"])
+    parser.add_argument("target", choices=["stg", "prod"])
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--authorize-remote-change", action="store_true")
+    parser.add_argument("--authorize-production-release", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    require(os.name == "posix" and os.uname().machine == "x86_64" and fcntl is not None, "AMD64 Linux host required")
+    home = Path("/opt/taskflow") / args.target
+    require(home.is_dir(), "Prepare authorized TaskFlow directory first")
+    env_file = home / ".env"
+    require(env_file.stat().st_mode & 0o077 == 0, "Environment file permissions must be 600")
+    values = read_env(env_file)
+    validate_environment(args.target, values)
+    manifest = json.loads(args.manifest.read_text())
+    validate_manifest(manifest, args.target)
+    require(args.authorize_remote_change, "Explicit remote authorization required")
+    if args.target == "prod" and args.action in ("deploy", "rollback"):
+        require(args.authorize_production_release, "Explicit production authorization required")
+    if args.target == "prod":
+        run(["openssl", "dgst", "-sha256", "-verify", "/opt/taskflow/acceptance-public.pem", "-signature", str(args.manifest) + ".sig", str(args.manifest)], stdout=subprocess.DEVNULL)
+    # Each environment serializes migrations, backups, deployments and rollback.
+    with (Path("/opt/taskflow") / ".deployment.lock").open("a") as host_lock, (home / ".operation.lock").open("a") as lock:
+        fcntl.flock(host_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with tempfile.NamedTemporaryFile(mode="w", dir=home, suffix=".env") as release_env:
+            for role, image in manifest["images"].items():
+                release_env.write(role.upper() + "_IMAGE=" + image + "\n")
+            release_env.flush()
+            compose = ["docker", "compose", "--project-name", "taskflow-" + args.target, "--env-file", str(env_file), "--env-file", release_env.name, "-f", str(ROOT / "environments" / args.target / "compose.yaml")]
+            # Inherited shell variables must never override the approved files.
+            for key in set(values) | {role.upper() + "_IMAGE" for role in manifest["images"]} | {"COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "TASKFLOW_PROJECT"}:
+                os.environ.pop(key, None)
+            run([*compose, "--profile", "operations", "config", "--quiet"])
+            before = nro_snapshot()
+            try:
+                if args.action == "status":
+                    run(["df", "-h", "/opt/taskflow"])
+                    run(["free", "-m"])
+                    run(["uptime"])
+                    run([*compose, "ps"])
+                    ids = run([*compose, "ps", "-q"], capture_output=True, text=True).stdout.split()
+                    require(bool(ids), "No running TaskFlow services")
+                    run(["docker", "stats", "--no-stream", *ids])
+                    return
+                if args.action == "backup":
+                    print(backup(compose, args.target, Path("/opt/taskflow/backups") / args.target, home / "backup.key"))
+                    return
+                source = run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+                branch = run(["git", "-C", str(ROOT), "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
+                require(source == manifest["source"] and branch == {"stg": "staging", "prod": "production"}[args.target], "Source branch/SHA mismatch")
+                require(not run(["git", "-C", str(ROOT), "status", "--porcelain"], capture_output=True, text=True).stdout, "Release checkout must be clean")
+                key_file = home / "backup.key"
+                require(key_file.is_file() and key_file.stat().st_mode & 0o077 == 0 and len(key_file.read_bytes().strip()) >= 48, "Private backup key required before deployment")
+                require(shutil.disk_usage(home).free >= 10 * 1024 ** 3, "At least 10 GiB free disk required")
+                memory = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+                require(int(memory["MemAvailable"].split()[0]) >= (2 if args.target == "stg" else 4) * 1024 ** 2, "Insufficient available RAM")
+                import socket
+                with socket.socket() as probe:
+                    try:
+                        probe.bind(("127.0.0.1", int(values["TASKFLOW_PORT"])))
+                    except OSError:
+                        proxy = run([*compose, "ps", "-q", "proxy"], capture_output=True, text=True).stdout.strip()
+                        require(bool(proxy), "TaskFlow port is occupied by another service")
+                        ports = run(["docker", "inspect", "--format", "{{json .NetworkSettings.Ports}}", proxy], capture_output=True, text=True).stdout
+                        require({"HostIp": "127.0.0.1", "HostPort": values["TASKFLOW_PORT"]} in json.loads(ports).get("8080/tcp", []), "Unexpected existing proxy port")
+                run([*compose, "--profile", "operations", "pull"])
+                for image in manifest["images"].values():
+                    require(run(["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image], capture_output=True, text=True).stdout.strip() == "linux/amd64", "Image platform mismatch")
+                current = home / "current.json"
+                if current.exists():
+                    backup(compose, args.target, Path("/opt/taskflow/backups") / args.target, home / "backup.key")
+                else:
+                    require(args.action != "rollback", "No prior release to roll back")
+                if args.action == "rollback":
+                    require(manifest.get("rollbackDatabaseCompatible") is True, "Reviewed database compatibility required for rollback")
+                run([*compose, "up", "-d", "--no-build", "--wait", "postgres", "redis"])
+                if args.action == "deploy":
+                    run([*compose, "--profile", "operations", "run", "--rm", "--no-deps", "migrate"])
+                run([*compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "180", "api", "worker", "web", "proxy"])
+                from urllib.parse import urlparse
+                hostname = urlparse(values["WEB_ORIGIN"]).hostname
+                run(["curl", "--fail", "--silent", "--max-time", "30", "--noproxy", "*", "--resolve", hostname + ":443:127.0.0.1", "--output", "/dev/null", values["WEB_ORIGIN"] + "/api/health/ready"])
+                require(nro_snapshot() == before, "NRO state changed during operation")
+                releases = home / "releases"
+                releases.mkdir(exist_ok=True, mode=0o700)
+                record = releases / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json")
+                ids = run([*compose, "ps", "-q"], capture_output=True, text=True).stdout.split()
+                require(bool(ids), "No running TaskFlow services")
+                stats = run(["docker", "stats", "--no-stream", "--format", "{{json .}}", *ids], capture_output=True, text=True).stdout
+                migration = run([*compose, "exec", "-T", "postgres", "sh", "-ec", 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1\''], capture_output=True, text=True).stdout.strip()
+                record.write_text(json.dumps({"release": manifest, "environment": args.target, "action": args.action, "migration": migration, "resources": [json.loads(line) for line in stats.splitlines()], "readiness": "passed", "nro": "unchanged", "stagingAcceptance": "requires separate real acceptance tests"}, indent=2))
+                temporary = home / "current.json.tmp"
+                temporary.write_bytes(args.manifest.read_bytes())
+                if args.target == "prod":
+                    shutil.copyfile(str(args.manifest) + ".sig", home / "current.json.sig")
+                temporary.replace(current)
+            finally:
+                require(nro_snapshot() == before, "NRO state changed; inspect immediately without restarting NRO")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError, KeyError, TypeError):
+        raise SystemExit("Operation stopped; preserve logs and inspect service readiness. No automatic data rollback was performed.")

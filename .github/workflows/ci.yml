@@ -54,6 +54,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:generate
+      - name: Validate environment isolation and deployment guards
+        run: |
+          python3 infrastructure/scripts/test_deployment.py
+          python3 infrastructure/scripts/check_compose.py
+          python3 infrastructure/scripts/test_backup.py
+          node --test infrastructure/scripts/migrate-local.test.mjs
+          bash -n infrastructure/scripts/audit.sh infrastructure/scripts/prepare.sh infrastructure/scripts/copy-backup.sh
       - run: pnpm db:migrate
       - run: pnpm format:source
       - run: pnpm validate
@@ -71,6 +78,8 @@ jobs:
       - run: pnpm --filter @taskflow/api exec prisma validate
       - run: pnpm --filter @taskflow/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
       - run: pnpm test:containers
+        env:
+          DOCKER_DEFAULT_PLATFORM: linux/amd64
       - name: Audit dependencies (high/critical gate; assessed moderate uuid advisory remains visible)
         run: pnpm audit --prod --audit-level high --json
       - name: Upload failed validation diagnostics

@@ -1,8 +1,8 @@
 name: taskflow-prod
-services:
-  api:
-    environment:
-      TASKFLOW_ENV: prod
-  worker:
-    environment:
-      TASKFLOW_ENV: prod
+include:
+  - path:
+      [
+        ../../compose.production.yaml,
+        ../../infrastructure/docker/compose.vps.yaml,
+      ]
+    project_directory: ../..

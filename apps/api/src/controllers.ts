@@ -47,12 +47,24 @@ export class AuthController {
     private readonly google: GoogleIdentityService,
     @Inject(ENV) private readonly env: Env,
   ) {}
+  private cookieName(kind: "refresh" | "google") {
+    return this.env.TASKFLOW_ENV && this.env.TASKFLOW_ENV !== "dev"
+      ? `__Host-taskflow_${this.env.TASKFLOW_ENV}_${kind}`
+      : `taskflow_${kind}`;
+  }
+  private cookiePath(kind: "refresh" | "google") {
+    return this.env.TASKFLOW_ENV && this.env.TASKFLOW_ENV !== "dev"
+      ? "/"
+      : kind === "google"
+        ? "/api/auth/google"
+        : "/api/auth";
+  }
   private cookie(res: Response, token: string) {
-    res.cookie("taskflow_refresh", token, {
+    res.cookie(this.cookieName("refresh"), token, {
       httpOnly: true,
       secure: this.env.NODE_ENV === "production",
       sameSite: "strict",
-      path: "/api/auth",
+      path: this.cookiePath("refresh"),
       maxAge: 7 * 86400000,
     });
   }
@@ -76,11 +88,11 @@ export class AuthController {
         expiresAt: new Date(Date.now() + 10 * 60000),
       },
     });
-    res.cookie("taskflow_google", nonce, {
+    res.cookie(this.cookieName("google"), nonce, {
       httpOnly: true,
       secure: this.env.NODE_ENV === "production",
       sameSite: "strict",
-      path: "/api/auth/google",
+      path: this.cookiePath("google"),
       maxAge: 10 * 60000,
     });
     return { nonce };
@@ -98,7 +110,7 @@ export class AuthController {
       z.strictObject({ credential: z.string().min(1).max(8192) }),
       body,
     );
-    const token: unknown = req.cookies?.taskflow_google;
+    const token: unknown = req.cookies?.[this.cookieName("google")];
     if (typeof token !== "string" || !/^[A-Za-z0-9_-]{64}$/.test(token))
       throw new UnauthorizedException();
     const identity = await this.google.verify(credential);
@@ -107,8 +119,8 @@ export class AuthController {
       identity.nonce,
       identity,
     );
-    res.clearCookie("taskflow_google", {
-      path: "/api/auth/google",
+    res.clearCookie(this.cookieName("google"), {
+      path: this.cookiePath("google"),
       secure: this.env.NODE_ENV === "production",
       httpOnly: true,
       sameSite: "strict",
@@ -117,7 +129,7 @@ export class AuthController {
     return { accessToken: result.accessToken };
   }
   private token(req: AuthRequest) {
-    const token: unknown = req.cookies?.taskflow_refresh;
+    const token: unknown = req.cookies?.[this.cookieName("refresh")];
     if (typeof token !== "string" || token.length > 128)
       throw new UnauthorizedException();
     return token;
@@ -175,11 +187,11 @@ export class AuthController {
     @Req() req: AuthRequest,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const token: unknown = req.cookies?.taskflow_refresh;
+    const token: unknown = req.cookies?.[this.cookieName("refresh")];
     if (typeof token === "string" && token.length <= 128)
       await this.auth.logout(token);
-    res.clearCookie("taskflow_refresh", {
-      path: "/api/auth",
+    res.clearCookie(this.cookieName("refresh"), {
+      path: this.cookiePath("refresh"),
       sameSite: "strict",
       secure: this.env.NODE_ENV === "production",
       httpOnly: true,
