@@ -1,0 +1,8 @@
+name: taskflow-stg
+services:
+  api:
+    environment:
+      TASKFLOW_ENV: stg
+  worker:
+    environment:
+      TASKFLOW_ENV: stg

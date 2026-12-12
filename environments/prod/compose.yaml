@@ -1,0 +1,8 @@
+name: taskflow-prod
+services:
+  api:
+    environment:
+      TASKFLOW_ENV: prod
+  worker:
+    environment:
+      TASKFLOW_ENV: prod
