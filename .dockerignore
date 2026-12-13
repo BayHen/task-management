@@ -1,4 +1,5 @@
 **/node_modules
+.pnpm-store
 **/.next
 **/dist
 **/.test-build
@@ -20,6 +21,10 @@ docs
 **/*.md
 coverage
 **/*.log
+**/__pycache__
+**/*.pyc
+**/*.enc
+**/*.enc.mac
 Dockerfile
 compose*.yaml
 nginx*.conf

@@ -15,7 +15,7 @@
     "test:containers": "node tests/production-smoke.mjs",
     "validate": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
     "db:generate": "pnpm --filter @taskflow/api db:generate",
-    "db:migrate": "pnpm --filter @taskflow/api db:migrate",
+    "db:migrate": "node infrastructure/scripts/migrate-local.mjs",
     "test:integration": "pnpm --filter @taskflow/api test:integration",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

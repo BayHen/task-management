@@ -1,49 +1,133 @@
-name: Prepare release candidate
+﻿name: Prepare immutable staging release
 on:
   workflow_dispatch:
+  push:
+    branches: [staging]
 permissions:
   contents: read
 concurrency:
-  group: release-candidate
+  group: taskflow-staging-release
   cancel-in-progress: false
 jobs:
+  branch-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$GITHUB_REF" = refs/heads/staging
   validate:
+    needs: branch-guard
+    if: github.ref == 'refs/heads/staging'
     uses: ./.github/workflows/ci.yml
-  containers:
+  publish:
     needs: validate
+    if: github.ref == 'refs/heads/staging' && vars.TASKFLOW_STAGING_PUBLISH_ENABLED == 'true'
+    environment: staging
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    environment: release-candidate
-    strategy:
-      matrix:
-        target: [api, web, migrate]
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: metadata
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          echo "prefix=ghcr.io/${OWNER,,}/taskflow" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
-        id: image
+        id: api
         with:
           context: .
-          target: ${{ matrix.target }}
-          push: false
-          tags: taskflow-${{ matrix.target }}:${{ github.sha }}
-          outputs: type=docker,dest=/tmp/taskflow-${{ matrix.target }}.tar
-          cache-from: type=gha,scope=${{ matrix.target }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
-      - name: Record immutable image identifiers and artifact checksum
-        working-directory: /tmp
+          target: api
+          platforms: linux/amd64
+          build-args: NEXT_PUBLIC_API_URL=/api
+          push: true
+          tags: |
+            ${{ steps.metadata.outputs.prefix }}-api:${{ github.sha }}
+            ${{ steps.metadata.outputs.prefix }}-worker:${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=taskflow-shared
+          cache-to: type=gha,mode=max,scope=taskflow-shared
+      - uses: docker/build-push-action@v6
+        id: web
+        with:
+          context: .
+          target: web
+          platforms: linux/amd64
+          build-args: NEXT_PUBLIC_API_URL=/api
+          push: true
+          tags: ${{ steps.metadata.outputs.prefix }}-web:${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+      - uses: docker/build-push-action@v6
+        id: migrate
+        with:
+          context: .
+          target: migrate
+          platforms: linux/amd64
+          build-args: NEXT_PUBLIC_API_URL=/api
+          push: true
+          tags: ${{ steps.metadata.outputs.prefix }}-migrate:${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-to: type=gha,mode=max,scope=taskflow-shared
+      - name: Record digest
         env:
-          IMAGE_ID: ${{ steps.image.outputs.imageid }}
-          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          PREFIX: ${{ steps.metadata.outputs.prefix }}
+          API_DIGEST: ${{ steps.api.outputs.digest }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest }}
+          MIGRATE_DIGEST: ${{ steps.migrate.outputs.digest }}
         run: |
-          printf '%s\n' "$IMAGE_ID" "$IMAGE_DIGEST" > taskflow-${{ matrix.target }}.image-id
-          sha256sum taskflow-${{ matrix.target }}.tar > taskflow-${{ matrix.target }}.sha256
-          sha256sum --check taskflow-${{ matrix.target }}.sha256
+          python3 - <<'PY'
+          import json,os
+          for role in ('api','worker','web','migrate'):
+              digest=os.environ[('API' if role=='worker' else role.upper())+'_DIGEST']
+              open(role+'.json','w').write(json.dumps({role:os.environ['PREFIX']+'-'+role+'@'+digest}))
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: taskflow-${{ matrix.target }}-${{ github.sha }}
+          name: release-image-all-${{ github.sha }}
           path: |
-            /tmp/taskflow-${{ matrix.target }}.tar
-            /tmp/taskflow-${{ matrix.target }}.sha256
-            /tmp/taskflow-${{ matrix.target }}.image-id
-          retention-days: 7
+            api.json
+            worker.json
+            web.json
+            migrate.json
+          retention-days: 14
+  manifest:
+    needs: publish
+    environment: staging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-image-*-${{ github.sha }}
+          merge-multiple: true
+          path: release-images
+      - name: Assemble candidate (not staging acceptance)
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import glob,json,os,sys
+          sys.path.insert(0,'infrastructure/scripts')
+          from validate import validate_manifest
+          images={}
+          for file in glob.glob('release-images/*.json'):
+              images.update(json.load(open(file)))
+          release={'schema':1,'source':os.environ['SOURCE_SHA'],'platform':'linux/amd64','images':images}
+          validate_manifest(release,'stg')
+          open('release.json','w').write(json.dumps(release,indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-candidate-${{ github.sha }}
+          path: release.json
+          retention-days: 14
+      - name: Remote execution remains disabled
+        run: echo 'Candidate prepared. Remote deployment requires separate authorization, constrained SSH credentials and real staging acceptance. No VPS commands are executed by this workflow.'

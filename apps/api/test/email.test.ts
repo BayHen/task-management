@@ -1,4 +1,8 @@
 ﻿import { afterEach, expect, it, vi } from "vitest";
+import { createHmac } from "node:crypto";
+import type { Request } from "express";
+import { ResendWebhookController } from "../src/email-webhook.controller";
+import { PrismaService } from "../src/prisma.service";
 import { EmailService, retryAfterMs } from "../src/email.service";
 import { openEmail, sealEmail } from "../src/email-payload";
 import {
@@ -6,7 +10,7 @@ import {
   emailLocale,
   transactionalMail,
 } from "../src/email-templates";
-import { parseEnv } from "../src/config";
+import { parseEnv, senderMailbox } from "../src/config";
 const base = {
   WEB_ORIGIN: "http://localhost:3000",
   DATABASE_URL: "postgresql://localhost/taskflow_test",
@@ -17,6 +21,227 @@ const base = {
   RESEND_TEMPLATE_PREFIX: "taskflow",
 };
 afterEach(() => vi.unstubAllGlobals());
+const staging = {
+  ...base,
+  TASKFLOW_ENV: "stg",
+  NODE_ENV: "production",
+  TRUST_PROXY_HOPS: "1",
+  DATABASE_URL: `postgresql://taskflow_stg:${"a".repeat(64)}@postgres:5432/taskflow_stg?connection_limit=5`,
+  REDIS_URL: `redis://:${"b".repeat(64)}@redis:6379`,
+  WEB_ORIGIN: "https://stg.taskflow.test",
+  JWT_SECRET: "c".repeat(96),
+  GOOGLE_CLIENT_ID: "synthetic.apps.googleusercontent.com",
+  EMAIL_FROM: "TaskFlow Sandbox <ONBOARDING@RESEND.DEV>",
+  RESEND_WEBHOOK_SECRET: "whsec_c3ludGhldGlj",
+  RESEND_TEMPLATE_PREFIX: "taskflow-stg",
+  RESEND_SANDBOX_ENABLED: "true",
+  RESEND_SANDBOX_RECIPIENTS: "owner@custom.test,QA@CUSTOM.test",
+};
+it.each([
+  "qa@custom.test",
+  "TaskFlow QA <qa@CUSTOM.test>",
+  '"TaskFlow QA" <qa@custom.test>',
+  '"QA, Team" <qa@custom.test>',
+])("parses one custom sender mailbox: %s", (EMAIL_FROM) => {
+  expect(senderMailbox(EMAIL_FROM)).toBe("qa@custom.test");
+  expect(parseEnv({ ...base, EMAIL_FROM }).EMAIL_FROM).toBe(EMAIL_FROM);
+});
+it.each([
+  "bad",
+  "a@@custom.test",
+  ".a@custom.test",
+  "a..b@custom.test",
+  "a@-custom.test",
+  "a@custom",
+  "Name <a@custom.test",
+  "<a@custom.test>",
+  "a@custom.test,b@custom.test",
+  "Name <a@custom.test>, Other <b@custom.test>",
+  "a@custom.test\r\nBcc: b@custom.test",
+  "Name\0 <a@custom.test>",
+  "Name <a@custom.test> trailing",
+  "a@custom.test\n",
+  '" " <a@custom.test>',
+  " " + " <a@custom.test>",
+  `${"a".repeat(65)}@custom.test`,
+])("rejects malformed or injected senders: %j", (EMAIL_FROM) => {
+  expect(senderMailbox(EMAIL_FROM)).toBeUndefined();
+  expect(() => parseEnv({ ...base, EMAIL_FROM })).toThrow();
+});
+it("requires explicit STG sandbox configuration and preserves deployment secrets and webhook checks", () => {
+  expect(parseEnv(staging).RESEND_SANDBOX_RECIPIENTS).toEqual([
+    "owner@custom.test",
+    "qa@custom.test",
+  ]);
+  expect(parseEnv({ ...base }).RESEND_SANDBOX_ENABLED).toBe(false);
+  for (const overrides of [
+    { RESEND_SANDBOX_ENABLED: undefined },
+    { RESEND_SANDBOX_ENABLED: "TRUE" },
+    { RESEND_SANDBOX_RECIPIENTS: "" },
+    { RESEND_SANDBOX_RECIPIENTS: "*" },
+    { RESEND_SANDBOX_RECIPIENTS: "QA <qa@custom.test>" },
+    { RESEND_SANDBOX_RECIPIENTS: "qa@custom.test," },
+    { RESEND_SANDBOX_RECIPIENTS: "qa@custom.test\n" },
+    { EMAIL_FROM: "other@resend.dev" },
+    { EMAIL_FROM: "qa@custom.test" },
+    { TASKFLOW_ENV: "dev" },
+    { TASKFLOW_ENV: undefined },
+    { JWT_SECRET: "weak" },
+    { RESEND_WEBHOOK_SECRET: "" },
+    { RESEND_WEBHOOK_SECRET: "not-a-webhook-secret" },
+    { REDIS_URL: "redis://redis:6379" },
+    {
+      DATABASE_URL: "postgresql://taskflow_stg:weak@postgres:5432/taskflow_stg",
+    },
+  ])
+    expect(() => parseEnv({ ...staging, ...overrides })).toThrow();
+  expect(() =>
+    parseEnv({ ...base, RESEND_SANDBOX_RECIPIENTS: "qa@custom.test" }),
+  ).toThrow();
+  for (const EMAIL_FROM_NAME of [
+    "Other <a@custom.test>",
+    "a@custom.test, Team",
+    "Bad\0Sender",
+    "Bad\nSender",
+  ])
+    expect(() => parseEnv({ ...base, EMAIL_FROM_NAME })).toThrow();
+});
+it.each([
+  "onboarding@resend.dev",
+  "TaskFlow <onboarding@resend.dev>",
+  "TaskFlow <ONBOARDING@RESEND.DEV>",
+])("rejects sandbox sender without opt-in and in PROD: %s", (EMAIL_FROM) => {
+  expect(() =>
+    parseEnv({
+      ...staging,
+      EMAIL_FROM,
+      RESEND_SANDBOX_ENABLED: "false",
+      RESEND_SANDBOX_RECIPIENTS: "",
+    }),
+  ).toThrow();
+  const prod = {
+    ...staging,
+    TASKFLOW_ENV: "prod",
+    EMAIL_FROM,
+    DATABASE_URL: staging.DATABASE_URL.replaceAll(
+      "taskflow_stg",
+      "taskflow_prod",
+    ),
+    RESEND_TEMPLATE_PREFIX: "taskflow-prod",
+  };
+  expect(() => parseEnv(prod)).toThrow();
+  expect(() =>
+    parseEnv({
+      ...prod,
+      RESEND_SANDBOX_ENABLED: "false",
+      RESEND_SANDBOX_RECIPIENTS: "",
+    }),
+  ).toThrow();
+  expect(() => parseEnv({ ...prod, EMAIL_FROM: "qa@custom.test" })).toThrow();
+  expect(
+    parseEnv({
+      ...prod,
+      EMAIL_FROM: "QA <qa@CUSTOM.test>",
+      RESEND_SANDBOX_ENABLED: "false",
+      RESEND_SANDBOX_RECIPIENTS: "",
+    }).TASKFLOW_ENV,
+  ).toBe("prod");
+});
+it("restricts sandbox recipients before transport and preserves provider-side denials", async () => {
+  const transport = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ id: "provider-id" })))
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          name: "validation_error",
+          statusCode: 403,
+          message: "sandbox restriction",
+        }),
+        { status: 403 },
+      ),
+    );
+  vi.stubGlobal("fetch", transport);
+  const service = new EmailService(parseEnv(staging));
+  const mail = {
+    to: "outsider@custom.test",
+    subject: "QA",
+    text: "Synthetic",
+    key: "sandbox-test",
+  };
+  for (const to of [
+    mail.to,
+    "qa@custom.test.evil",
+    "owner+alias@custom.test",
+    "owner@custom.test,qa@custom.test",
+    "owner@custom.test\n",
+  ])
+    await expect(service.send({ ...mail, to })).rejects.toMatchObject({
+      retryable: false,
+    });
+  expect(transport).not.toHaveBeenCalled();
+  await expect(service.send({ ...mail, to: "QA@CUSTOM.test" })).resolves.toBe(
+    "provider-id",
+  );
+  const payload = JSON.parse(
+    transport.mock.calls[0]![1]!.body as string,
+  ) as Record<string, unknown>;
+  expect(payload.from).toBe(staging.EMAIL_FROM);
+  expect(payload.to).toEqual(["QA@CUSTOM.test"]);
+  await expect(
+    service.send({ ...mail, to: "owner@custom.test" }),
+  ).rejects.toMatchObject({ retryable: false });
+  expect(transport).toHaveBeenCalledTimes(2);
+});
+it("sends display-name custom senders without double wrapping", async () => {
+  const transport = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(new Response(JSON.stringify({ id: "provider-id" })));
+  vi.stubGlobal("fetch", transport);
+  await new EmailService(
+    parseEnv({ ...base, EMAIL_FROM: "QA Team <qa@custom.test>" }),
+  ).send({
+    to: "recipient@custom.test",
+    subject: "QA",
+    text: "Synthetic",
+    key: "display-test",
+  });
+  expect(JSON.parse(transport.mock.calls[0]![1]!.body as string)).toMatchObject(
+    { from: "QA Team <qa@custom.test>" },
+  );
+});
+it("preserves real webhook signature checks in STG sandbox mode", async () => {
+  const secret = Buffer.from("synthetic-webhook-signature-test-key").toString(
+    "base64",
+  );
+  const controller = new ResendWebhookController(
+    {} as PrismaService,
+    parseEnv({ ...staging, RESEND_WEBHOOK_SECRET: `whsec_${secret}` }),
+  );
+  const body = Buffer.from(JSON.stringify({ type: "unhandled.test.event" }));
+  const id = "msg_synthetic_sandbox_test";
+  const request = (age: number, corrupt = false) => {
+    const timestamp = String(Math.floor(Date.now() / 1000) - age);
+    const signature = createHmac("sha256", Buffer.from(secret, "base64"))
+      .update(`${id}.${timestamp}.${body.toString()}`)
+      .digest("base64");
+    const headers: Record<string, string> = {
+      "svix-id": id,
+      "svix-timestamp": timestamp,
+      "svix-signature": `v1,${corrupt ? "invalid" : signature}`,
+    };
+    return { body, get: (name: string) => headers[name] } as unknown as Request;
+  };
+  await expect(controller.receive(request(0))).resolves.toBeUndefined();
+  await expect(controller.receive(request(0, true))).rejects.toThrow(
+    "Invalid webhook",
+  );
+  await expect(controller.receive(request(3600))).rejects.toThrow(
+    "Invalid webhook",
+  );
+  const missing = { body, get: () => undefined } as unknown as Request;
+  await expect(controller.receive(missing)).rejects.toThrow("Invalid webhook");
+});
 it("encrypts tokens at rest and rejects corruption or a different key", () => {
   const value = { token: "private-reset-token" };
   const encrypted = sealEmail(value, base.JWT_SECRET);

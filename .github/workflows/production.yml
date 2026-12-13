@@ -1,0 +1,76 @@
+﻿name: Validate production promotion
+on:
+  workflow_dispatch:
+    inputs:
+      staging_run_id:
+        description: Successful staging release workflow run ID
+        type: string
+        required: true
+      acceptance_run_id:
+        description: Run containing operator-signed staging acceptance artifact
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: taskflow-production-release
+  cancel-in-progress: false
+jobs:
+  branch-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$GITHUB_REF" = refs/heads/production
+  verify:
+    needs: branch-guard
+    if: github.ref == 'refs/heads/production'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify staging provenance and download signed acceptance
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          STAGING_RUN: ${{ inputs.staging_run_id }}
+          ACCEPTANCE_RUN: ${{ inputs.acceptance_run_id }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          [[ "$STAGING_RUN" =~ ^[0-9]+$ && "$ACCEPTANCE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$STAGING_RUN" > staging-run.json
+          python3 - <<'PY'
+          import json,os
+          r=json.load(open('staging-run.json'))
+          assert r['conclusion']=='success' and r['head_branch']=='staging' and r['head_sha']==os.environ['SOURCE_SHA']
+          assert r['path']=='.github/workflows/release.yml'
+          PY
+          gh run download "$STAGING_RUN" -n "staging-candidate-$SOURCE_SHA" -D candidate
+          gh run download "$ACCEPTANCE_RUN" -n "staging-accepted-$SOURCE_SHA" -D accepted
+      - name: Verify trusted signature and identical accepted image digests
+        env:
+          ACCEPTANCE_PUBLIC_KEY: ${{ vars.TASKFLOW_ACCEPTANCE_PUBLIC_KEY }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          test -n "$ACCEPTANCE_PUBLIC_KEY"
+          printf '%s\n' "$ACCEPTANCE_PUBLIC_KEY" > acceptance-public.pem
+          openssl dgst -sha256 -verify acceptance-public.pem -signature accepted/release.json.sig accepted/release.json
+          python3 - <<'PY'
+          import json,os,sys
+          sys.path.insert(0,'infrastructure/scripts')
+          from validate import validate_manifest
+          candidate=json.load(open('candidate/release.json'))
+          accepted=json.load(open('accepted/release.json'))
+          validate_manifest(accepted,'prod')
+          assert accepted['source']==os.environ['SOURCE_SHA']==candidate['source']
+          assert accepted['images']==candidate['images']
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-approved-${{ github.sha }}
+          path: |
+            accepted/release.json
+            accepted/release.json.sig
+          retention-days: 14
+      - name: Remote execution remains disabled
+        run: echo 'Promotion validated. No rebuild and no remote deployment. Production release requires separate explicit authorization and constrained remote access.'

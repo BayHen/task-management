@@ -158,7 +158,10 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       maxRetriesPerRequest: 1,
       retryStrategy: (attempt: number) => (attempt <= 2 ? 250 : null),
     };
-    this.queue = new Queue("taskflow-notifications", { connection });
+    const prefix = this.env.TASKFLOW_ENV
+      ? `taskflow-${this.env.TASKFLOW_ENV}`
+      : "bull";
+    this.queue = new Queue("taskflow-notifications", { connection, prefix });
     this.queue.on("error", () =>
       this.logger.error("Notification queue unavailable"),
     );
@@ -198,6 +201,7 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       },
       {
         connection: { ...connection, maxRetriesPerRequest: null },
+        prefix,
         concurrency: this.env.EMAIL_WORKER_CONCURRENCY,
       },
     );

@@ -1,0 +1,23 @@
+{
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+{$STG_HOST} {
+	@denied {
+		not remote_ip 127.0.0.1 ::1 {$STG_ALLOWED_CIDR}
+		not path /api/webhooks/resend
+	}
+	respond @denied 403
+	request_body {
+		max_size 12MB
+	}
+	reverse_proxy 127.0.0.1:18081
+}
+{$PROD_HOST} {
+	request_body {
+		max_size 12MB
+	}
+	reverse_proxy 127.0.0.1:18082
+}

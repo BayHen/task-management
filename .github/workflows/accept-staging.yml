@@ -1,0 +1,78 @@
+name: Record signed real staging acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      staging_run_id:
+        description: Successful immutable staging candidate workflow run
+        type: string
+        required: true
+      acceptance_json:
+        description: Exact signed release JSON including real staging acceptance evidence
+        type: string
+        required: true
+      signature_base64:
+        description: Detached SHA256 signature of the exact acceptance JSON bytes (base64)
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: taskflow-staging-acceptance
+  cancel-in-progress: false
+jobs:
+  branch-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$GITHUB_REF" = refs/heads/staging
+  record:
+    needs: branch-guard
+    if: github.ref == 'refs/heads/staging'
+    environment: staging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify candidate provenance
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.staging_run_id }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > candidate-run.json
+          python3 - <<'PY'
+          import json,os
+          r=json.load(open('candidate-run.json'))
+          assert r['conclusion']=='success' and r['head_branch']=='staging' and r['head_sha']==os.environ['SOURCE_SHA']
+          assert r['path']=='.github/workflows/release.yml'
+          PY
+          gh run download "$RUN_ID" -n "staging-candidate-$SOURCE_SHA" -D candidate
+      - name: Verify operator signature and acceptance
+        env:
+          ACCEPTANCE: ${{ inputs.acceptance_json }}
+          SIGNATURE: ${{ inputs.signature_base64 }}
+          PUBLIC_KEY: ${{ vars.TASKFLOW_ACCEPTANCE_PUBLIC_KEY }}
+        run: |
+          python3 - <<'PY'
+          import base64,json,os,sys
+          sys.path.insert(0,'infrastructure/scripts')
+          from validate import validate_manifest
+          data=os.environ['ACCEPTANCE'].encode()
+          release=json.loads(data)
+          validate_manifest(release,'prod')
+          candidate=json.load(open('candidate/release.json'))
+          assert release['source']==candidate['source'] and release['images']==candidate['images']
+          open('release.json','wb').write(data)
+          open('release.json.sig','wb').write(base64.b64decode(os.environ['SIGNATURE'],validate=True))
+          open('acceptance-public.pem','w').write(os.environ['PUBLIC_KEY'])
+          PY
+          openssl dgst -sha256 -verify acceptance-public.pem -signature release.json.sig release.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-accepted-${{ github.sha }}
+          path: |
+            release.json
+            release.json.sig
+          retention-days: 14

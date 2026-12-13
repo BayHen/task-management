@@ -1,4 +1,25 @@
 import { z } from "zod";
+const mailboxPattern =
+  /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/;
+const displaySenderPattern = /^([^<>@,;:"\\()]+|"[^"\\]+") <([^<>]+)>$/;
+export function senderMailbox(value: string): string | undefined {
+  if (
+    [...value].some(
+      (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+    )
+  )
+    return undefined;
+  const display = displaySenderPattern.exec(value);
+  if (display && !display[1]!.replaceAll('"', "").trim()) return undefined;
+  const mailbox = display?.[2] ?? value;
+  if (
+    !mailboxPattern.test(mailbox) ||
+    mailbox.length > 254 ||
+    mailbox.split("@")[0]!.length > 64
+  )
+    return undefined;
+  return mailbox.toLowerCase();
+}
 const webOrigin = z.url().refine((value) => {
   const url = new URL(value);
   return ["http:", "https:"].includes(url.protocol) && url.origin === value;
@@ -9,6 +30,7 @@ const schema = z
       .enum(["development", "test", "production"])
       .default("development"),
     SERVICE_ROLE: z.enum(["combined", "api", "worker"]).default("combined"),
+    TASKFLOW_ENV: z.enum(["dev", "stg", "prod"]).optional(),
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
     TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(2).default(0),
     WEB_ORIGIN: webOrigin,
@@ -30,8 +52,32 @@ const schema = z
     ),
     EMAIL_FROM: z.preprocess(
       (value) => (value === "" ? undefined : value),
-      z.email().optional(),
+      z
+        .string()
+        .refine(
+          (value) => !!senderMailbox(value),
+          "Exactly one valid sender address required",
+        )
+        .optional(),
     ),
+    RESEND_SANDBOX_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    RESEND_SANDBOX_RECIPIENTS: z
+      .string()
+      .default("")
+      .refine(
+        (value) =>
+          value === "" ||
+          value
+            .split(",")
+            .every(
+              (mailbox) => senderMailbox(mailbox) === mailbox.toLowerCase(),
+            ),
+        "Sandbox recipients must be comma-separated bare mailboxes",
+      )
+      .transform((value) => (value ? value.toLowerCase().split(",") : [])),
     GOOGLE_CLIENT_ID: z.preprocess(
       (value) => (value === "" ? undefined : value),
       z
@@ -44,7 +90,10 @@ const schema = z
       .trim()
       .min(1)
       .max(80)
-      .regex(/^[^<>\r\n]+$/)
+      .refine(
+        (name) => !!senderMailbox(`${name} <sender@example.test>`),
+        "Exactly one valid sender display name required",
+      )
       .default("TaskFlow"),
     EMAIL_REPLY_TO: z.preprocess(
       (value) => (value === "" ? undefined : value),
@@ -89,6 +138,71 @@ const schema = z
       .refine((v) => !v.startsWith("replace-"), "Generate a random JWT secret"),
   })
   .superRefine((env, ctx) => {
+    const sender = env.EMAIL_FROM ? senderMailbox(env.EMAIL_FROM) : undefined;
+    if (env.RESEND_SANDBOX_ENABLED) {
+      if (
+        env.TASKFLOW_ENV !== "stg" ||
+        sender !== "onboarding@resend.dev" ||
+        !env.RESEND_SANDBOX_RECIPIENTS.length
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["RESEND_SANDBOX_ENABLED"],
+          message:
+            "Sandbox requires STG, the Resend sandbox sender and explicit recipients",
+        });
+    } else if (env.RESEND_SANDBOX_RECIPIENTS.length) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["RESEND_SANDBOX_RECIPIENTS"],
+        message: "Sandbox recipients require STG sandbox opt-in",
+      });
+    }
+    if (sender?.split("@")[1] === "resend.dev" && !env.RESEND_SANDBOX_ENABLED)
+      ctx.addIssue({
+        code: "custom",
+        path: ["EMAIL_FROM"],
+        message:
+          "Resend sandbox sender requires explicit STG sandbox configuration",
+      });
+    if (env.TASKFLOW_ENV === "stg" || env.TASKFLOW_ENV === "prod") {
+      const database = new URL(env.DATABASE_URL);
+      const redis = new URL(env.REDIS_URL);
+      if (
+        env.NODE_ENV !== "production" ||
+        database.hostname !== "postgres" ||
+        database.username !== `taskflow_${env.TASKFLOW_ENV}` ||
+        database.pathname !== `/taskflow_${env.TASKFLOW_ENV}` ||
+        !/^[a-f0-9]{64,}$/.test(decodeURIComponent(database.password)) ||
+        redis.hostname !== "redis" ||
+        !/^[a-f0-9]{64,}$/.test(decodeURIComponent(redis.password)) ||
+        !/^[a-f0-9]{96,}$/.test(env.JWT_SECRET) ||
+        env.TRUST_PROXY_HOPS !== 1
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["TASKFLOW_ENV"],
+          message:
+            "Deployment environment, private services and secrets must match",
+        });
+      for (const field of [
+        "GOOGLE_CLIENT_ID",
+        "RESEND_API_KEY",
+        "EMAIL_FROM",
+      ] as const)
+        if (!env[field])
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: "Provider configuration required for VPS deployment",
+          });
+      if (env.RESEND_TEMPLATE_PREFIX !== `taskflow-${env.TASKFLOW_ENV}`)
+        ctx.addIssue({
+          code: "custom",
+          path: ["RESEND_TEMPLATE_PREFIX"],
+          message: "Environment-specific email prefix required",
+        });
+    }
     if (!!env.RESEND_API_KEY !== !!env.EMAIL_FROM)
       ctx.addIssue({
         code: "custom",
@@ -106,12 +220,6 @@ const schema = z
             path: [field],
             message: "Production email configuration required",
           });
-      if (env.EMAIL_FROM?.endsWith("@resend.dev"))
-        ctx.addIssue({
-          code: "custom",
-          path: ["EMAIL_FROM"],
-          message: "Verified sender domain required in production",
-        });
     }
     const s3 = [
       env.S3_ENDPOINT,

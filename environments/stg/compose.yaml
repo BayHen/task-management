@@ -1,8 +1,15 @@
 name: taskflow-stg
+include:
+  - path:
+      [
+        ../../compose.production.yaml,
+        ../../infrastructure/docker/compose.vps.yaml,
+      ]
+    project_directory: ../..
 services:
   api:
-    environment:
-      TASKFLOW_ENV: stg
+    environment: &sandbox-environment
+      RESEND_SANDBOX_ENABLED: ${RESEND_SANDBOX_ENABLED:-false}
+      RESEND_SANDBOX_RECIPIENTS: ${RESEND_SANDBOX_RECIPIENTS-}
   worker:
-    environment:
-      TASKFLOW_ENV: stg
+    environment: *sandbox-environment
