@@ -113,4 +113,30 @@ describe("avatar decoding", () => {
       .toBuffer();
     await expect(encodeAvatar(bytes)).rejects.toThrow();
   });
+  it("rejects empty images and dimensions above 8192", async () => {
+    await expect(encodeAvatar(Buffer.alloc(0))).rejects.toThrow();
+    const bytes = await sharp({
+      create: { width: 8193, height: 1, channels: 3, background: "white" },
+    })
+      .png()
+      .toBuffer();
+    await expect(encodeAvatar(bytes)).rejects.toThrow();
+  });
+  it("rejects animated WebP", async () => {
+    const frame = await sharp({
+      create: { width: 16, height: 16, channels: 3, background: "red" },
+    })
+      .png()
+      .toBuffer();
+    const other = await sharp({
+      create: { width: 16, height: 16, channels: 3, background: "blue" },
+    })
+      .png()
+      .toBuffer();
+    const bytes = await sharp([frame, other], { join: { animated: true } })
+      .webp()
+      .toBuffer();
+    expect((await sharp(bytes).metadata()).pages).toBe(2);
+    await expect(encodeAvatar(bytes)).rejects.toThrow();
+  });
 });

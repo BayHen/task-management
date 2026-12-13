@@ -80,6 +80,10 @@ jobs:
       - run: pnpm test:containers
         env:
           DOCKER_DEFAULT_PLATFORM: linux/amd64
+      - name: Production images on VPS CPU baseline (QEMU x86-64-v1)
+        run: pnpm test:cpu
+        env:
+          DOCKER_DEFAULT_PLATFORM: linux/amd64
       - name: Audit dependencies (high/critical gate; assessed moderate uuid advisory remains visible)
         run: pnpm audit --prod --audit-level high --json
       - name: Upload failed validation diagnostics
