@@ -39,7 +39,13 @@ type Summary = {
   hasMore: boolean;
   daily: { day: string; count: number }[];
   distribution: { name: string; count: number }[];
-  deadlines: { id: string; title: string; projectId: string; dueAt: string }[];
+  deadlines: {
+    id: string;
+    title: string;
+    projectId: string;
+    dueAt: string;
+    deadlineAt: string | null;
+  }[];
   activity: { weekly: number; monthly: number };
 };
 type Work = {
@@ -235,7 +241,7 @@ export function ProfileWork({
                       {new Intl.DateTimeFormat(locale, {
                         timeZone: user.preferences.timezone,
                         dateStyle: "medium",
-                      }).format(new Date(task.dueAt))}
+                      }).format(new Date(task.deadlineAt ?? task.dueAt))}
                     </p>
                   ))
                 ) : (

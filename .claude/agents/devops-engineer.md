@@ -2,6 +2,8 @@
 name: devops-engineer
 description: Implement scoped Docker, CI and release-safety changes; analyze deployment readiness.
 tools: Read, Glob, Grep, Edit, Write, Bash
+model: sonnet
+effort: medium
 permissionMode: default
 ---
 

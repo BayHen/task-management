@@ -2,6 +2,8 @@
 name: database-engineer
 description: Design and implement scoped Prisma schema and migration changes with data-integrity checks.
 tools: Read, Glob, Grep, Edit, Write, Bash
+model: sonnet
+effort: medium
 permissionMode: default
 ---
 

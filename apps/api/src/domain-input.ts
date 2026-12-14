@@ -1,5 +1,6 @@
 import { BadRequestException } from "@nestjs/common";
 import { z } from "zod";
+import { completionTime } from "./task-deadline";
 export function input<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new BadRequestException("Invalid input");
@@ -130,11 +131,13 @@ export const taskCreate = z
     assigneeIds: assigneeIds.default([]),
     workflowStatusId: uuid.optional(),
     estimatedMinutes: estimatedMinutes.default(null),
+    completionTime: completionTime.default(null),
   })
   .strict();
 export const taskUpdate = z
   .object({
     estimatedMinutes: estimatedMinutes.optional(),
+    completionTime: completionTime.optional(),
     title: name.optional(),
     description: description.optional(),
     priority: priority.optional(),

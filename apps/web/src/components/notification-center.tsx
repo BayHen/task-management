@@ -8,6 +8,7 @@ import { CoreText, message } from "@/lib/core-dictionary";
 import { CoreDialog } from "./core-form";
 import { Button } from "./ui/button";
 import { Avatar } from "./ui/patterns";
+import { formatDeadlineDetail, formatDuration } from "@/lib/task-deadline";
 
 type Notification = {
   actor?: { id: string; name: string } | null;
@@ -18,6 +19,8 @@ type Notification = {
   kind: string;
   createdAt: string;
   readAt: string | null;
+  deadlineAt?: string | null;
+  taskTitle?: string | null;
 };
 type Page = {
   items: Notification[];
@@ -120,6 +123,31 @@ export function NotificationCenter({
       DEADLINE_APPROACHING: t.notificationDeadline,
       TASK_OVERDUE: t.notificationOverdue,
     })[kind] ?? t.notifications;
+  /** Time-specific deadline events name the task, the deadline and the time left. */
+  const describe = (item: Notification) => {
+    const title = item.taskTitle;
+    if (!item.deadlineAt || !title) return label(item.kind);
+    const soon = item.kind === "DEADLINE_APPROACHING";
+    const parts = [
+      (soon ? t.notificationDueSoonTask : t.notificationOverdueTask).replace(
+        "{title}",
+        () => title,
+      ),
+      t.notificationDeadlineAt.replace("{deadline}", () =>
+        formatDeadlineDetail(item.deadlineAt!),
+      ),
+    ];
+    if (soon)
+      parts.push(
+        t.notificationTimeLeft.replace("{remaining}", () =>
+          formatDuration(
+            Date.parse(item.deadlineAt!) - Date.parse(item.createdAt),
+            t,
+          ),
+        ),
+      );
+    return parts.join(" · ");
+  };
   return (
     <>
       <Button
@@ -193,7 +221,7 @@ export function NotificationCenter({
                         size="small"
                       />
                     )}
-                    {label(item.kind)}
+                    {describe(item)}
                     <small>
                       {new Date(item.createdAt).toLocaleString(
                         locale === "vi" ? "vi-VN" : "en-US",

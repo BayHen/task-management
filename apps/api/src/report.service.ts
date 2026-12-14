@@ -15,6 +15,7 @@ import { WorkloadService } from "./workload.service";
 import { PermissionService } from "./permission.service";
 import { PrismaService } from "./prisma.service";
 import { input } from "./domain-input";
+import { overdueSql } from "./task-deadline";
 import {
   encodeReport,
   exportRowLimit,
@@ -49,6 +50,11 @@ const taskColumns = [
   column("priority", "Priority", "Ưu tiên"),
   column("assignees", "Assignees", "Người phụ trách"),
   column("dueAt", "Due date", "Hạn hoàn thành", "date"),
+  column(
+    "deadlineAt",
+    "Deadline (Asia/Ho_Chi_Minh)",
+    "Thời hạn (giờ Việt Nam)",
+  ),
   column("completedAt", "Completion date", "Ngày hoàn thành", "date"),
   column("estimatedMinutes", "Estimated minutes", "Số phút ước tính", "number"),
 ];
@@ -229,7 +235,7 @@ export class ReportService {
       selection = Prisma.sql`SELECT p.id, p.name, COUNT(t.id)::int AS total,
         COUNT(t.id) FILTER (WHERE t."completedAt" IS NOT NULL)::int AS completed,
         COUNT(t.id) FILTER (WHERE t."completedAt" IS NULL)::int AS remaining,
-        COUNT(t.id) FILTER (WHERE t."completedAt" IS NULL AND t."dueAt" < ${vietnamDayStart(now)})::int AS overdue,
+        COUNT(t.id) FILTER (WHERE ${overdueSql("t", now, vietnamDayStart(now))})::int AS overdue,
         CASE WHEN COUNT(t.id) = 0 THEN 0 ELSE COUNT(t.id) FILTER (WHERE t."completedAt" IS NOT NULL)::float8 / COUNT(t.id) END AS rate,
         SUM(t."estimatedMinutes")::float8 AS "estimatedMinutes"
         FROM projects p LEFT JOIN tasks t ON t."projectId" = p.id GROUP BY p.id, p.name`;
@@ -238,9 +244,9 @@ export class ReportService {
       const condition =
         kind === "task-completion"
           ? Prisma.sql`t."completedAt" IS NOT NULL`
-          : Prisma.sql`t."completedAt" IS NULL AND t."dueAt" < ${vietnamDayStart(now)}`;
+          : overdueSql("t", now, vietnamDayStart(now));
       selection = Prisma.sql`SELECT t.id, t.title AS name, t.title, p.name AS project, ws.name AS status, t.priority::text AS priority,
-        t."dueAt" AT TIME ZONE 'UTC' AS "dueAt", t."completedAt" AT TIME ZONE 'UTC' AS "completedAt", t."estimatedMinutes" FROM tasks t JOIN projects p ON p.id = t."projectId" JOIN "ProjectTaskStatus" ws ON ws.id = t."workflowStatusId" WHERE ${condition}`;
+        t."dueAt" AT TIME ZONE 'UTC' AS "dueAt", TO_CHAR(t."deadlineAt" + interval '7 hours', 'YYYY-MM-DD HH24:MI') AS "deadlineAt", t."completedAt" AT TIME ZONE 'UTC' AS "completedAt", t."estimatedMinutes" FROM tasks t JOIN projects p ON p.id = t."projectId" JOIN "ProjectTaskStatus" ws ON ws.id = t."workflowStatusId" WHERE ${condition}`;
     }
     const [data] = await this.db.$queryRaw<
       { rows: ReportData["rows"]; total: number }[]

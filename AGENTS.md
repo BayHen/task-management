@@ -5,7 +5,7 @@
 - The user owns requirements and release authority. Follow the current authorized scope; preserve architecture, functionality, Git history, user changes and environment isolation.
 - CODE FIRST — NO DOCUMENTATION: do not create or edit documentation or agent instructions unless explicitly authorized. No unauthorized commit, push, merge, image publication or deployment.
 - English for code; Vietnamese for communication. Never expose credentials, tokens, private keys or sensitive environment values. No credential regeneration without explicit authorization.
-- No C2C dependency, automatic agent-to-agent CLI invocation or external agent orchestration. The owner passes handoffs between Claude and Codex; neither role depends on the other being installed or authenticated.
+- No C2C dependency or external agent orchestration. Owner-authorized exception (2026-12-14): Claude may invoke the Codex CLI non-interactively for QA/review only through `scripts/codex-qa.ps1`; otherwise the owner passes handoffs, and neither role depends on the other being installed or authenticated.
 
 ## Roles
 
@@ -18,8 +18,10 @@
 
 - Check repository root, branch, Git status and relevant source first. Claude follows inspect → plan → implement → test → self-review → fix → validate → handoff. Codex follows inspect → independently validate → report.
 - Continue independently until the authorized acceptance criteria are verified, genuine user input is needed or a system limit intervenes. Progress updates are not stopping points. Recover safely from failures.
-- Search symbols first; read targeted callers, line ranges and incremental Git diffs. Avoid repeated reads, unchanged test suites and speculative refactoring. Filter large output without hiding failures; reuse still-valid evidence.
-- Claude may use project subagents only for useful, bounded work with disjoint ownership. Avoid unnecessary delegation and duplicated context. Codex reviews directly by default; no delegation without explicit authorization.
+- Inspect the Git diff first, then search symbols; read targeted callers and line ranges. Skip node_modules, build outputs, caches and generated files; no full-repository scans. Avoid repeated reads, unchanged test suites and speculative refactoring. Filter large output to actionable errors without hiding failures; reuse still-valid evidence. On re-review, inspect only new changes and affected callers.
+- Claude may use project subagents only for useful, bounded work with disjoint ownership. Avoid unnecessary delegation and duplicated context.
+- Codex runs as a single agent. No subagents without explicit owner authorization (then at most 2, nesting depth 1, no overlapping work), and never for routine testing, exploration, review or validation; run independent checks sequentially.
+- Codex reasoning effort: medium by default; low for discovery, Git and simple commands; high for security, auth, concurrency, tenant isolation, data integrity and complex architecture; xhigh only when explicitly authorized.
 - Use Context Mode and Ponytail when operational and relevant; use design-taste-frontend for UI/UX. Follow applicable skills; fall back to normal execution if unavailable. Never trade validation quality for token savings.
 
 ## Engineering and security
@@ -34,10 +36,12 @@
 
 - Claude runs focused checks during implementation, then required lint, typecheck, unit tests, build and relevant integration/browser/database checks at milestone completion. Exercise auth, replay, authorization and tenant isolation when affected.
 - Handoff: task scope; base and candidate SHA or exact working-tree state; changed files; implementation summary; acceptance criteria; actual commands/results; limitations; migration and deployment risks. Include untracked changes and identify pre-existing owner changes separately.
+- Codex runs tests directly through the CLI: targeted tests for affected modules first, then relevant integration/browser checks, lint, typecheck and build, and the complete suite at the acceptance gate. Investigate failures instead of rerunning unchanged failing commands; never skip required tests to save tokens.
 - Codex checks the actual candidate and evidence, never just Claude's summary. Report findings as **P0 Critical**, **P1 High**, **P2 Medium** or **P3 Low**, with file/line, evidence, impact, reproduction conditions and recommended correction. Do not invent findings.
 - Return one review verdict: **APPROVED**, **CHANGES REQUIRED** or **BLOCKED**. Approval applies only to the reviewed SHA or exact working-tree state and requires sufficient evidence; state any unexecuted checks and residual risks.
 - Claude resolves actionable findings and hands off again. Repeat independent review until the authorized scope is approved or genuinely blocked; never self-approve. Review approval does not authorize publication or deployment.
 - Review final diffs and Git status; fix implementation findings through Claude and rerun invalidated checks. Report PASS/FAIL/NOT RUN/UNAVAILABLE honestly. Never weaken checks or claim unverified completion.
+- Communicate concisely: verdict, findings and evidence; no verbose progress narration or repeated explanations.
 
 ## Environments and release safety
 

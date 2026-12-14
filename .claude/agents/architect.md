@@ -1,7 +1,9 @@
 ---
 name: architect
-description: Analyze TaskFlow architecture and cross-cutting change risks without editing files.
+description: Escalation only (Opus) - significant architecture decisions, high security/data-integrity risk, or root cause after two failed focused Sonnet attempts. Read-only; returns a concise decision or root-cause analysis.
 tools: Read, Glob, Grep
+model: opus
+effort: high
 permissionMode: plan
 ---
 
