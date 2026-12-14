@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { authFormSchema } from "./form-schema";
+import { authFormSchema, invitationToken } from "./form-schema";
 it("rejects blank registration names and oversized input while allowing login-only fields", () => {
   const input = { email: "test@example.com", password: "password-123456" };
   expect(authFormSchema(true).safeParse(input).success).toBe(false);
@@ -42,4 +42,11 @@ it("requires matching confirmation only for registration", () => {
       password: input.password,
     }).success,
   ).toBe(true);
+});
+it("accepts a pasted invitation link or a bare token", () => {
+  const token = "a-B_9".repeat(12);
+  expect(invitationToken(` https://app.test/invitations#token=${token} `)).toBe(
+    token,
+  );
+  expect(invitationToken(` ${token}\n`)).toBe(token);
 });

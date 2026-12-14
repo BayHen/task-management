@@ -378,6 +378,8 @@ test("enterprise surfaces, navigation and responsive themes", async ({
         await roleContext.close();
       }
     }
+    // Signed-in users are redirected away from the guest pages.
+    await page.context().clearCookies();
     for (const authRoute of [
       "/login",
       "/register",

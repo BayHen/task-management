@@ -1,4 +1,4 @@
-import { AuthForm } from "@/components/auth-form";
+import { GuestAuthForm } from "@/components/auth-form";
 export default function Register() {
-  return <AuthForm register />;
+  return <GuestAuthForm register />;
 }
