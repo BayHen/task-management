@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { config } from "dotenv";
 import { AnalyticsService } from "../src/analytics.service";
+import { personalTaskCondition } from "../src/personal-task";
 import { PrismaService } from "../src/prisma.service";
 import { PermissionService } from "../src/permission.service";
 import { defaultTaskStatuses } from "../src/task-workflow";
@@ -11,6 +12,8 @@ import { ProjectService } from "../src/project.service";
 import { ReportService } from "../src/report.service";
 import ExcelJS from "exceljs";
 import { SearchService } from "../src/search.service";
+import { ProfileWorkService } from "../src/profile-work.service";
+import type { Env } from "../src/config";
 
 config({ path: "../../.env", quiet: true });
 async function run() {
@@ -481,6 +484,170 @@ async function run() {
     assert.equal(empty.onTimeRate, null);
     assert.equal(empty.estimatedMinutes, null);
     assert.deepEqual(empty.trends, []);
+
+    // P2-04: single punctuality policy. Created 08:00 VN (01:00Z), 60 min => deadlineAt 02:00Z.
+    const punctuality = async (
+      name: string,
+      completedAt: string,
+      deadlineAt: string | null,
+    ) => {
+      const project = await db.project.create({
+        data: {
+          workspaceId: wid,
+          ownerId: ids[0]!,
+          name,
+          status: "ACTIVE",
+          visibility: "WORKSPACE",
+        },
+      });
+      await db.projectTaskStatus.createMany({
+        data: defaultTaskStatuses(project.id, wid),
+      });
+      const done = await db.projectTaskStatus.findFirstOrThrow({
+        where: { projectId: project.id, category: "DONE" },
+      });
+      const task = await db.task.create({
+        data: {
+          workspaceId: wid,
+          projectId: project.id,
+          title: name,
+          workflowStatusId: done.id,
+          status: "DONE",
+          createdAt: new Date("2026-12-02T01:00:00Z"),
+          startAt: new Date("2026-12-01T17:00:00Z"),
+          dueAt: new Date("2026-12-02T16:59:59.999Z"),
+          estimatedMinutes: 60,
+          deadlineAt: deadlineAt ? new Date(deadlineAt) : null,
+          completedAt: new Date(completedAt),
+        },
+      });
+      await db.projectMember.create({
+        data: { projectId: project.id, workspaceId: wid, userId: ids[0]! },
+      });
+      await db.taskAssignee.create({
+        data: {
+          taskId: task.id,
+          projectId: project.id,
+          workspaceId: wid,
+          userId: ids[0]!,
+        },
+      });
+      return (
+        await service.dashboard(wid, ids[0]!, { projectId: project.id }, now)
+      ).onTimeRate;
+    };
+    assert.equal(
+      await punctuality(
+        "Late after deadlineAt",
+        "2026-12-02T03:00:00Z",
+        "2026-12-02T02:00:00Z",
+      ),
+      0,
+    );
+    assert.equal(
+      await punctuality(
+        "Exactly at deadlineAt",
+        "2026-12-02T02:00:00Z",
+        "2026-12-02T02:00:00Z",
+      ),
+      100,
+    );
+    assert.equal(
+      await punctuality(
+        "Historical date-only, later same VN day",
+        "2026-12-02T15:00:00Z",
+        null,
+      ),
+      100,
+    );
+    // The profile summary applies the same policy: 2 of 3 on time.
+    const profile = new ProfileWorkService(
+      db,
+      new PermissionService(),
+      {} as Env,
+    );
+    const summary = await profile.summary(wid, ids[0]!, {
+      from: "2026-12-02T00:00:00.000Z",
+      to: "2026-12-03T00:00:00.000Z",
+    });
+    assert.equal(summary.withDeadline, 3);
+    assert.equal(summary.onTime, 2);
+    await db.task.deleteMany({ where: { workspaceId: wid } });
+    // Profile uses database NOW(), so place the effective deadline tomorrow in VN.
+    const day = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+    const createdAt = new Date(day + "T23:30:00+07:00");
+    const deadlineAt = new Date(createdAt.getTime() + 90 * 60000);
+    const before = new Date(createdAt.getTime() + 45 * 60000);
+    const todo = await db.projectTaskStatus.findFirstOrThrow({
+      where: {
+        project: { workspaceId: wid, name: "Late after deadlineAt" },
+        category: "TODO",
+      },
+    });
+    const crossing = await db.task.create({
+      data: {
+        title: "Across midnight",
+        workspaceId: wid,
+        projectId: todo.projectId,
+        workflowStatusId: todo.id,
+        createdAt,
+        estimatedMinutes: 90,
+        deadlineAt,
+        startAt: new Date(day + "T00:00:00+07:00"),
+        dueAt: new Date(day + "T23:59:59.999+07:00"),
+      },
+    });
+    await db.taskAssignee.create({
+      data: {
+        taskId: crossing.id,
+        projectId: todo.projectId,
+        workspaceId: wid,
+        userId: ids[0]!,
+      },
+    });
+    const pending = await profile.summary(wid, ids[0]!, {});
+    assert.equal(pending.upcoming, 1);
+    assert.equal(pending.dueToday, 0);
+    assert.equal(pending.deadlines[0]?.id, crossing.id);
+    for (const instant of [before, deadlineAt]) {
+      const overdue = Number(instant === deadlineAt);
+      for (const view of ["today", "overdue"] as const) {
+        assert.equal(
+          await db.task.count({
+            where: { id: crossing.id, ...personalTaskCondition(view, instant) },
+          }),
+          view === "today" ? 1 - overdue : overdue,
+        );
+      }
+      const dashboard = await service.dashboard(wid, ids[0]!, {}, instant);
+      assert.equal(dashboard.upcoming, 1 - overdue);
+      assert.equal(dashboard.overdue, overdue);
+      assert.equal(dashboard.deadlines.length, 1 - overdue);
+      const member = (await workload.list(wid, ids[0]!, {}, instant)).items[0]!;
+      assert.equal(member.upcoming, 1 - overdue);
+      assert.equal(member.overdue, overdue);
+      assert.equal(
+        (await reports.preview(wid, ids[0]!, { kind: "overdue" }, instant))
+          .total,
+        overdue,
+      );
+    }
+    const nextDay = new Date(deadlineAt.getTime() + 7 * 3600000)
+      .toISOString()
+      .slice(0, 10);
+    const filtered = await service.dashboard(
+      wid,
+      ids[0]!,
+      { from: nextDay, to: nextDay },
+      before,
+    );
+    const heatmap = (await workload.list(wid, ids[0]!, {}, before)).items[0]!
+      .days;
+    assert.deepEqual(
+      { upcoming: filtered.upcoming, heatmap },
+      { upcoming: 1, heatmap: [{ day: nextDay, count: 1 }] },
+    );
+    await db.task.deleteMany({ where: { workspaceId: wid } });
     if (process.env.ANALYTICS_BENCHMARK === "1") {
       const status = await db.projectTaskStatus.findFirstOrThrow({
         where: { projectId: projectIds[0]!, category: "TODO" },

@@ -15,6 +15,12 @@ enum TaskStatus {
   DONE
 }
 
+enum DeadlineNotice {
+  NONE
+  DUE_SOON
+  OVERDUE
+}
+
 enum Priority {
   LOW
   MEDIUM
@@ -245,7 +251,11 @@ model Task {
   workflowStatusId String            @db.Uuid
   workflowStatus   ProjectTaskStatus @relation(fields: [workflowStatusId, projectId, workspaceId, status], references: [id, projectId, workspaceId, category], onDelete: NoAction, onUpdate: NoAction)
   estimatedMinutes Int?
-  labels           TaskLabel[]
+  completionTime   String?           @db.VarChar(5)
+  deadlineAt       DateTime?
+  deadlineNotice   DeadlineNotice    @default(NONE)
+  deadlineRevision Int               @default(0)
+  labels          TaskLabel[]
   comments         TaskComment[]
   attachments      TaskAttachment[]
   recurrence       TaskRecurrence? @relation("RecurrenceSource")
@@ -257,6 +267,8 @@ model Task {
   @@index([projectId, workspaceId])
   @@index([workspaceId, deletedAt, status, dueAt])
   @@index([projectId, workspaceId, status, position, id])
+  @@index([workspaceId, completedAt, deadlineAt])
+  @@index([deadlineNotice, deadlineAt])
 }
 
 model TaskComment {
@@ -349,6 +361,8 @@ model NotificationOutbox {
   actorId     String    @db.Uuid
   recipientId String    @db.Uuid
   kind        String    @db.VarChar(50)
+  deadlineAt  DateTime?
+  deadlineRevision Int?
   createdAt   DateTime  @default(now())
   processedAt DateTime?
   attempts    Int       @default(0)
@@ -368,6 +382,7 @@ model Notification {
   taskId      String?   @db.Uuid
   recipientId String    @db.Uuid
   kind        String    @db.VarChar(50)
+  deadlineAt  DateTime?
   createdAt   DateTime  @default(now())
   readAt      DateTime?
   recipient   User      @relation(fields: [recipientId], references: [id], onDelete: Cascade)

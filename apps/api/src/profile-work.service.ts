@@ -11,6 +11,12 @@ import { PrismaService } from "./prisma.service";
 import { PermissionService } from "./permission.service";
 import { ENV, Env } from "./config";
 import { preferenceInput } from "./profile-input";
+import {
+  effectiveDueSql,
+  onTimeSql,
+  overdueSql,
+  timedPendingSql,
+} from "./task-deadline";
 
 const workQuery = z.strictObject({
   page: z.coerce.number().int().min(1).max(10000).default(1),
@@ -187,7 +193,8 @@ export class ProfileWorkService {
       }),
       query,
     );
-    const end = q.to ? new Date(q.to) : new Date();
+    const now = new Date();
+    const end = q.to ? new Date(q.to) : now;
     const start = q.from
       ? new Date(q.from)
       : new Date(end.getTime() - q.days * 86400000);
@@ -220,11 +227,11 @@ export class ProfileWorkService {
         >(Prisma.sql`
         SELECT COUNT(*)::int AS assigned, COUNT(*) FILTER (WHERE t.status='DONE')::int AS completed,
         COUNT(*) FILTER (WHERE t.status='IN_PROGRESS')::int AS "inProgress", COUNT(*) FILTER (WHERE t.status='TODO')::int AS todo,
-        COUNT(*) FILTER (WHERE t."completedAt" IS NULL AND t."dueAt"<NOW())::int AS overdue,
-        COUNT(*) FILTER (WHERE t."completedAt" IS NULL AND (t."dueAt" AT TIME ZONE 'UTC' AT TIME ZONE ${timezone})::date=(NOW() AT TIME ZONE ${timezone})::date)::int AS "dueToday",
-        COUNT(*) FILTER (WHERE t."completedAt" IS NULL AND (t."dueAt" AT TIME ZONE 'UTC' AT TIME ZONE ${timezone})::date>(NOW() AT TIME ZONE ${timezone})::date)::int AS upcoming,
+        COUNT(*) FILTER (WHERE ${overdueSql("t", now)})::int AS overdue,
+        COUNT(*) FILTER (WHERE t."completedAt" IS NULL AND ${timedPendingSql("t", now)} AND (${effectiveDueSql("t")} AT TIME ZONE 'UTC' AT TIME ZONE ${timezone})::date=(NOW() AT TIME ZONE ${timezone})::date)::int AS "dueToday",
+        COUNT(*) FILTER (WHERE t."completedAt" IS NULL AND ${timedPendingSql("t", now)} AND (${effectiveDueSql("t")} AT TIME ZONE 'UTC' AT TIME ZONE ${timezone})::date>(NOW() AT TIME ZONE ${timezone})::date)::int AS upcoming,
         COUNT(*) FILTER (WHERE t."completedAt" BETWEEN ${start} AND ${end})::int AS "completedInRange",
-        COUNT(*) FILTER (WHERE t."completedAt" BETWEEN ${start} AND ${end} AND t."dueAt" IS NOT NULL AND t."completedAt"<=t."dueAt")::int AS "onTime",
+        COUNT(*) FILTER (WHERE t."completedAt" BETWEEN ${start} AND ${end} AND t."dueAt" IS NOT NULL AND ${onTimeSql("t")})::int AS "onTime",
         COUNT(*) FILTER (WHERE t."completedAt" BETWEEN ${start} AND ${end} AND t."dueAt" IS NOT NULL)::int AS "withDeadline"
         FROM "Task" t JOIN "Project" p ON p.id=t."projectId" AND p."workspaceId"=t."workspaceId"
         WHERE ${visibility} AND p."archivedAt" IS NULL AND t."deletedAt" IS NULL AND EXISTS(SELECT 1 FROM "TaskAssignee" a WHERE a."taskId"=t.id AND a."workspaceId"=t."workspaceId" AND a."userId"=${uid}::uuid)
@@ -257,9 +264,15 @@ export class ProfileWorkService {
           Prisma.sql`SELECT p.name,COUNT(*)::int AS count FROM "Task" t JOIN "Project" p ON p.id=t."projectId" AND p."workspaceId"=t."workspaceId" WHERE ${taskScope} GROUP BY p.id,p.name ORDER BY count DESC,p.id LIMIT 20`,
         );
         const deadlines = await tx.$queryRaw<
-          { id: string; title: string; projectId: string; dueAt: Date }[]
+          {
+            id: string;
+            title: string;
+            projectId: string;
+            dueAt: Date;
+            deadlineAt: Date | null;
+          }[]
         >(
-          Prisma.sql`SELECT t.id,t.title,t."projectId",t."dueAt" FROM "Task" t JOIN "Project" p ON p.id=t."projectId" AND p."workspaceId"=t."workspaceId" WHERE ${taskScope} AND t."completedAt" IS NULL AND t."dueAt">=NOW() ORDER BY t."dueAt",t.id LIMIT 10`,
+          Prisma.sql`SELECT t.id,t.title,t."projectId",t."dueAt",t."deadlineAt" FROM "Task" t JOIN "Project" p ON p.id=t."projectId" AND p."workspaceId"=t."workspaceId" WHERE ${taskScope} AND t."completedAt" IS NULL AND ${effectiveDueSql("t")}>=NOW() AND ${timedPendingSql("t", now)} ORDER BY ${effectiveDueSql("t")},t.id LIMIT 10`,
         );
         const [activity] = await tx.$queryRaw<
           { weekly: number; monthly: number }[]

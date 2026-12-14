@@ -465,8 +465,8 @@ export function AnalyticsDashboard({
                           {task.title}
                         </Link>{" "}
                         ·{" "}
-                        <time dateTime={task.dueAt}>
-                          {formatDate(task.dueAt)}
+                        <time dateTime={task.deadlineAt ?? task.dueAt}>
+                          {formatDate(task.deadlineAt ?? task.dueAt)}
                         </time>
                       </li>
                     ))}

@@ -819,6 +819,37 @@ input[type="radio"] {
   font-size: 11px;
   min-height: 28px;
 }
+.kanban-card-people {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.deadline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.deadline-badge[data-state="due-soon"] {
+  color: var(--warning);
+}
+.deadline-badge[data-state="overdue"] {
+  color: var(--danger);
+}
+.completion-time-inputs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.completion-time-inputs select {
+  width: auto;
+  min-width: 64px;
+  font-variant-numeric: tabular-nums;
+}
 .kanban-card-actions button {
   min-width: 24px;
   min-height: 28px;

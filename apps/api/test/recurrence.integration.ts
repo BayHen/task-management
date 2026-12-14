@@ -139,6 +139,171 @@ async function run() {
       (await request(path + "/resume", owner.token, {})).status,
       201,
     );
+
+    // P2-05: same-day occurrences derive their own deadline from their own createdAt.
+    const tasksPath = `/workspaces/${wid}/projects/${project.id}/tasks`;
+    const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+    const vnMidnight = new Date(`${today}T00:00:00+07:00`).getTime() + 86400000;
+    const utcDay = new Date().toISOString().slice(0, 10);
+    async function sameDayRecurring(
+      title: string,
+      estimatedMinutes: number,
+      timezone = "Asia/Ho_Chi_Minh",
+    ) {
+      const created = await request(tasksPath, owner.token, {
+        title,
+        startAt: `${today}T00:00:00+07:00`,
+        dueAt: `${today}T23:59:59.999+07:00`,
+        estimatedMinutes,
+      });
+      assert.equal(created.status, 201);
+      const source = await db.task.findUniqueOrThrow({
+        where: { id: ((await created.json()) as { id: string }).id },
+      });
+      assert.equal(
+        source.deadlineAt?.getTime(),
+        source.createdAt.getTime() + estimatedMinutes * 60000,
+      );
+      const saved = await request(
+        `${tasksPath}/${source.id}/recurrence`,
+        owner.token,
+        {
+          unit: "DAILY",
+          interval: 1,
+          timezone,
+          anchorDate: timezone === "UTC" ? utcDay : today,
+          endDate: timezone === "UTC" ? utcDay : today,
+        },
+        "PUT",
+      );
+      assert.equal(saved.status, 200);
+      return source;
+    }
+    // Crosses VN midnight: the computed instant is kept, never clamped to the day.
+    const crossing = Math.ceil((vnMidnight - Date.now()) / 60000) + 120;
+    const sources = [
+      await sameDayRecurring("Recurring 90m", 90),
+      await sameDayRecurring("Recurring midnight", crossing),
+      await sameDayRecurring("UTC recurring 90m", 90, "UTC"),
+    ];
+    await Promise.all([
+      service.processDue(),
+      secondWorker.processDue(),
+      service.processDue(),
+    ]);
+    await service.processDue();
+    for (const source of sources) {
+      const occurrences = await db.taskOccurrence.findMany({
+        where: { recurrence: { sourceTaskId: source.id } },
+        include: { task: true },
+      });
+      assert.equal(occurrences.length, 1);
+      const occurrence = occurrences[0]!.task;
+      const day = source === sources[2] ? utcDay : today;
+      assert.equal(
+        occurrence.startAt?.getTime(),
+        Date.parse(day + "T00:00:00+07:00"),
+      );
+      assert.equal(
+        occurrence.dueAt?.getTime(),
+        Date.parse(day + "T23:59:59.999+07:00"),
+      );
+      assert.equal(
+        await db.task.count({
+          where: { projectId: project.id, title: source.title },
+        }),
+        2,
+      );
+      assert.ok(Math.abs(occurrence.createdAt.getTime() - Date.now()) < 60000);
+      assert.ok(occurrence.createdAt.getTime() > source.createdAt.getTime());
+      assert.equal(occurrence.estimatedMinutes, source.estimatedMinutes);
+      assert.equal(
+        occurrence.deadlineAt?.getTime(),
+        occurrence.createdAt.getTime() + source.estimatedMinutes! * 60000,
+      );
+      assert.notEqual(
+        occurrence.deadlineAt?.getTime(),
+        source.deadlineAt?.getTime(),
+      );
+    }
+    const crossed = await db.taskOccurrence.findFirstOrThrow({
+      where: { recurrence: { sourceTaskId: sources[1]!.id } },
+      include: { task: true },
+    });
+    assert.ok(crossed.task.deadlineAt!.getTime() > vnMidnight);
+
+    // A multi-day template must retain a usable local completion time.
+    const tomorrow = new Date(vnMidnight + 7 * 3600000)
+      .toISOString()
+      .slice(0, 10);
+    const fixed = await request(tasksPath, owner.token, {
+      title: "Recurring fixed time",
+      startAt: `${today}T00:00:00+07:00`,
+      dueAt: `${tomorrow}T23:59:59.999+07:00`,
+      completionTime: "09:05",
+    });
+    assert.equal(fixed.status, 201);
+    const template = (await fixed.json()) as { id: string };
+    const fixedRule = await request(
+      `${tasksPath}/${template.id}/recurrence`,
+      owner.token,
+      {
+        unit: "DAILY",
+        interval: 1,
+        timezone: "Asia/Ho_Chi_Minh",
+        anchorDate: today,
+        endDate: today,
+      },
+      "PUT",
+    );
+    assert.equal(fixedRule.status, 200);
+    await Promise.all([service.processDue(), secondWorker.processDue()]);
+    const { task: generatedFixed } = await db.taskOccurrence.findFirstOrThrow({
+      where: { recurrence: { sourceTaskId: template.id } },
+      include: { task: true },
+    });
+    assert.equal(generatedFixed.completionTime, "09:05");
+    assert.equal(
+      generatedFixed.dueAt!.getTime() - generatedFixed.startAt!.getTime(),
+      2 * 86400000 - 1,
+    );
+    const utcRule = await request(
+      `${tasksPath}/${template.id}/recurrence`,
+      owner.token,
+      {
+        unit: "DAILY",
+        interval: 1,
+        timezone: "UTC",
+        anchorDate: "2026-01-01",
+        endDate: "2026-01-01",
+      },
+      "PUT",
+    );
+    assert.equal(utcRule.status, 200);
+    await Promise.all([service.processDue(), secondWorker.processDue()]);
+    const utcFixed = await db.task.findFirstOrThrow({
+      where: {
+        projectId: project.id,
+        title: "Recurring fixed time",
+        startAt: new Date("2026-01-01T00:00:00+07:00"),
+      },
+    });
+    assert.equal(
+      utcFixed.dueAt?.getTime(),
+      Date.parse("2026-01-02T23:59:59.999+07:00"),
+    );
+    assert.equal(utcFixed.completionTime, "09:05");
+    assert.equal(
+      utcFixed.deadlineAt?.getTime(),
+      Date.parse("2026-01-02T09:05:00+07:00"),
+    );
+    const dueDay = new Date(generatedFixed.dueAt!.getTime() + 7 * 3600000)
+      .toISOString()
+      .slice(0, 10);
+    assert.equal(
+      generatedFixed.deadlineAt?.toISOString(),
+      new Date(`${dueDay}T09:05:00+07:00`).toISOString(),
+    );
   } finally {
     for (const workspaceId of workspaces)
       await db.workspace.deleteMany({ where: { id: workspaceId } });

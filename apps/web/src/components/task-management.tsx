@@ -39,6 +39,16 @@ import {
 } from "@/lib/core-types";
 import { ManagementShell, ManagementContext } from "./management-shell";
 import { CoreDialog, Field } from "./core-form";
+import {
+  defaultCompletionTime,
+  deadlineState,
+  formatDeadline,
+  formatDeadlineDetail,
+  formatDuration,
+  scheduleKind,
+} from "@/lib/task-deadline";
+import { useDeadlineClock } from "@/lib/use-deadline-clock";
+import { DeadlineBadge } from "./deadline-badge";
 import { Button } from "./ui/button";
 function text(t: CoreText, key: string) {
   return t[key as keyof CoreText] ?? key;
@@ -128,19 +138,60 @@ function TaskPropertiesFields({
   initialDate?: string;
   calendarDates?: boolean;
 }) {
+  const day = (value: string | null | undefined) =>
+    calendarDates ? calendarDayKey(value) : dateInput(value);
+  const initialStart = initialDate ?? day(task?.startAt);
+  const initialDue = initialDate ?? day(task?.dueAt);
+  const [range, setRange] = useState({
+    start: initialStart,
+    due: initialDue,
+  });
+  const kind = scheduleKind(range.start, range.due);
+  // Suggest 17:00 only when the user configures a new multi-day schedule;
+  // historical multi-day tasks stay date-only until a time is chosen.
+  const suggestedTime =
+    task?.completionTime ??
+    (task && scheduleKind(initialStart, initialDue) === "MULTI_DAY"
+      ? ""
+      : defaultCompletionTime);
   return (
     <>
-      <Field name="estimatedMinutes" label={t.estimatedMinutes}>
-        <input
-          name="estimatedMinutes"
-          type="number"
-          min={0}
-          max={10000000}
-          step={1}
-          defaultValue={task?.estimatedMinutes ?? ""}
-        />
-      </Field>
-      <div className="core-split">
+      {kind === "SAME_DAY" && (
+        <Field name="estimatedMinutes" label={t.estimatedMinutes}>
+          <input
+            name="estimatedMinutes"
+            type="number"
+            min={1}
+            max={10000000}
+            step={1}
+            defaultValue={task?.estimatedMinutes ?? ""}
+          />
+        </Field>
+      )}
+      {kind === "MULTI_DAY" && (
+        <CompletionTimeField t={t} initial={suggestedTime} />
+      )}
+      <div
+        className="core-split"
+        onChange={(event) => {
+          const field = event.target;
+          if (
+            !(field instanceof HTMLInputElement) ||
+            (field.name !== "startAt" && field.name !== "dueAt")
+          )
+            return;
+          const read = (name: string) =>
+            field.form?.elements.namedItem(name) as HTMLInputElement | null;
+          const start = read("startAt")?.value ?? "";
+          const due = read("dueAt");
+          due?.setCustomValidity(
+            scheduleKind(start, due.value) === "INVALID"
+              ? t.dueBeforeStart
+              : "",
+          );
+          setRange({ start, due: due?.value ?? "" });
+        }}
+      >
         <Field name="priority" label={t.priority}>
           <select name="priority" defaultValue={task?.priority ?? "MEDIUM"}>
             {priorities.map((p) => (
@@ -176,12 +227,71 @@ function TaskPropertiesFields({
     </>
   );
 }
+const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"));
+const minutes = Array.from({ length: 60 }, (_, i) =>
+  String(i).padStart(2, "0"),
+);
+function CompletionTimeField({ t, initial }: { t: CoreText; initial: string }) {
+  const [time, setTime] = useState(() => {
+    const [h = "", m = ""] = initial ? initial.split(":") : [];
+    return { h, m };
+  });
+  return (
+    <fieldset className="core-field completion-time">
+      <legend>{t.completionTime}</legend>
+      <input
+        type="hidden"
+        name="completionTime"
+        value={time.h && time.m ? `${time.h}:${time.m}` : ""}
+      />
+      <div className="completion-time-inputs">
+        <select
+          aria-label={t.hour}
+          value={time.h}
+          onChange={(event) => {
+            const h = event.target.value;
+            setTime((current) => ({ h, m: h ? current.m || "00" : "" }));
+          }}
+        >
+          <option value="">--</option>
+          {hours.map((h) => (
+            <option key={h} value={h}>
+              {h}
+            </option>
+          ))}
+        </select>
+        <span aria-hidden>:</span>
+        <select
+          aria-label={t.minute}
+          value={time.m}
+          onChange={(event) => {
+            const m = event.target.value;
+            setTime((current) => ({ h: m ? current.h || "00" : "", m }));
+          }}
+        >
+          <option value="">--</option>
+          {minutes.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </select>
+      </div>
+    </fieldset>
+  );
+}
 function taskBody(form: HTMLFormElement, calendarDates = false) {
   const f = new FormData(form);
   const estimate = f.get("estimatedMinutes");
+  const time = f.get("completionTime");
   return {
-    estimatedMinutes:
-      estimate === null || estimate === "" ? null : Number(estimate),
+    // Hidden (inactive) inputs are omitted so stored values are preserved.
+    estimatedMinutes: !f.has("estimatedMinutes")
+      ? undefined
+      : estimate === ""
+        ? null
+        : Number(estimate),
+    completionTime: !f.has("completionTime") ? undefined : time ? time : null,
     title: f.get("title"),
     description: f.get("description"),
     priority: f.get("priority"),
@@ -248,7 +358,7 @@ function TaskList({
     ["priority", t.priority],
     ["assignees", t.assignees],
     ["dueAt", t.dueAt],
-    ["estimatedMinutes", t.estimatedMinutes],
+    ["estimatedMinutes", t.deadlineInput],
   ] as const;
   const initial =
     personalViews?.preference.settings ?? defaultPersonalTaskSettings;
@@ -573,6 +683,10 @@ function TaskList({
     }),
   });
   const boardItems = columnsQuery.flatMap((query) => query.data?.items ?? []);
+  const now = useDeadlineClock(
+    (tasks.data?.items ?? []).map((task) => task.deadlineAt),
+    wid,
+  );
   const selectableRows = (tasks.data?.items ?? []).filter((row) => row.canEdit);
   const selectedRows =
     selection.key === selectionKey
@@ -646,10 +760,15 @@ function TaskList({
     value: string,
     display: React.ReactNode,
     choices?: { id: string; label: string; category?: string }[],
+    editable = true,
   ) {
     const active = cellEdit?.id === task.id && cellEdit.field === field;
     const canEdit =
-      !!project && !trash && task.canEdit && (!choices || choices.length > 1);
+      editable &&
+      !!project &&
+      !trash &&
+      task.canEdit &&
+      (!choices || choices.length > 1);
     const focusCell = (form: HTMLFormElement) => form.closest("td")?.focus();
     return (
       <td
@@ -681,7 +800,11 @@ function TaskList({
               event.preventDefault();
               if (busy) return;
               const form = event.currentTarget;
-              const next = String(new FormData(form).get("value") ?? "");
+              const next = String(
+                new FormData(form).get(
+                  field === "completionTime" ? "completionTime" : "value",
+                ) ?? "",
+              );
               const target = choices?.find((option) => option.id === next);
               const body =
                 field === "workflow"
@@ -694,7 +817,9 @@ function TaskList({
                             ? next === ""
                               ? null
                               : Number(next)
-                            : next,
+                            : field === "completionTime"
+                              ? next || null
+                              : next,
                     };
               setBusy(true);
               setError("");
@@ -733,6 +858,8 @@ function TaskList({
                   </option>
                 ))}
               </select>
+            ) : field === "completionTime" ? (
+              <CompletionTimeField t={t} initial={value} />
             ) : (
               <input
                 autoFocus
@@ -740,7 +867,7 @@ function TaskList({
                 type={field === "dueAt" ? "date" : "number"}
                 defaultValue={value}
                 aria-label={label}
-                min={field === "estimatedMinutes" ? 0 : undefined}
+                min={field === "estimatedMinutes" ? 1 : undefined}
                 max={field === "estimatedMinutes" ? 10000000 : undefined}
                 disabled={busy}
               />
@@ -778,6 +905,27 @@ function TaskList({
         )}
       </td>
     );
+  }
+  /** Same-day: effort; multi-day: completion time; incomplete dates: read-only stored effort. */
+  function deadlineInputCell(task: TaskSummary) {
+    const kind = scheduleKind(dateInput(task.startAt), dateInput(task.dueAt));
+    return kind === "MULTI_DAY"
+      ? sheetCell(
+          task,
+          "completionTime",
+          t.completionTime,
+          task.completionTime ?? "",
+          task.completionTime ?? "—",
+        )
+      : sheetCell(
+          task,
+          "estimatedMinutes",
+          t.estimatedMinutes,
+          String(task.estimatedMinutes ?? ""),
+          task.estimatedMinutes ?? "—",
+          undefined,
+          kind === "SAME_DAY",
+        );
   }
   function sortColumn(key: string, label: string) {
     return (
@@ -1938,20 +2086,39 @@ function TaskList({
                                 "dueAt",
                                 t.dueAt,
                                 dateInput(task.dueAt),
-                                <span
-                                  className={task.overdue ? "task-overdue" : ""}
-                                >
-                                  {displayDate(task.dueAt, locale)}
-                                  {task.overdue ? ` · ${t.overdue}` : ""}
-                                </span>,
+                                task.deadlineAt ? (
+                                  <span
+                                    className={
+                                      deadlineState(
+                                        task.deadlineAt,
+                                        task.completedAt,
+                                        now,
+                                      ) === "OVERDUE"
+                                        ? "task-overdue"
+                                        : ""
+                                    }
+                                  >
+                                    {formatDeadline(task.deadlineAt, locale)}{" "}
+                                    <DeadlineBadge
+                                      deadlineAt={task.deadlineAt}
+                                      completedAt={task.completedAt}
+                                      now={now}
+                                      t={t}
+                                      locale={locale}
+                                    />
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={
+                                      task.overdue ? "task-overdue" : ""
+                                    }
+                                  >
+                                    {displayDate(task.dueAt, locale)}
+                                    {task.overdue ? ` · ${t.overdue}` : ""}
+                                  </span>
+                                ),
                               ),
-                              estimatedMinutes: sheetCell(
-                                task,
-                                "estimatedMinutes",
-                                t.estimatedMinutes,
-                                String(task.estimatedMinutes ?? ""),
-                                task.estimatedMinutes ?? "—",
-                              ),
+                              estimatedMinutes: deadlineInputCell(task),
                             }[key]
                           }
                         </Fragment>
@@ -2154,6 +2321,7 @@ function TaskContent({
     queryFn: () => api<Task>(base),
   });
   useRememberRecent(wid, userId, base, task.data?.title, true);
+  const now = useDeadlineClock([task.data?.deadlineAt], wid, true);
   const project = useQuery({
     queryKey: ["project", wid, projectId],
     queryFn: () => api<Project>(`/workspaces/${wid}/projects/${projectId}`),
@@ -2421,6 +2589,48 @@ function TaskContent({
               <dt>{t.dueAt}</dt>
               <dd>{displayDate(item.dueAt, locale)}</dd>
             </div>
+            {item.deadlineMode === "ESTIMATED_DURATION" && (
+              <div>
+                <dt>{t.estimatedEffort}</dt>
+                <dd>
+                  {t.minutesValue.replace("{n}", String(item.estimatedMinutes))}
+                </dd>
+              </div>
+            )}
+            {item.deadlineMode === "FIXED_COMPLETION_TIME" && (
+              <div>
+                <dt>{t.completionTimeShort}</dt>
+                <dd>{item.completionTime}</dd>
+              </div>
+            )}
+            {item.deadlineAt && (
+              <>
+                <div>
+                  <dt>{t.effectiveDeadline}</dt>
+                  <dd>
+                    {formatDeadlineDetail(item.deadlineAt)}{" "}
+                    <DeadlineBadge
+                      deadlineAt={item.deadlineAt}
+                      completedAt={item.completedAt}
+                      now={now}
+                      t={t}
+                      locale={locale}
+                    />
+                  </dd>
+                </div>
+                {deadlineState(item.deadlineAt, item.completedAt, now) !==
+                  "NONE" && (
+                  <div>
+                    <dt>{t.timeRemaining}</dt>
+                    <dd>
+                      {Date.parse(item.deadlineAt) > now
+                        ? formatDuration(Date.parse(item.deadlineAt) - now, t)
+                        : t.overdue}
+                    </dd>
+                  </div>
+                )}
+              </>
+            )}
             {item.completedAt && (
               <div>
                 <dt>{t.completed}</dt>
@@ -2441,6 +2651,7 @@ function TaskContent({
                     version: item.version,
                     priority: fields.priority,
                     estimatedMinutes: fields.estimatedMinutes,
+                    completionTime: fields.completionTime,
                     startAt: fields.startAt,
                     dueAt: fields.dueAt,
                   },

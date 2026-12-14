@@ -9,6 +9,12 @@ import {
 import { input } from "./domain-input";
 import { PermissionService } from "./permission.service";
 import { PrismaService } from "./prisma.service";
+import {
+  effectiveDueSql,
+  onTimeSql,
+  overdueSql,
+  timedPendingSql,
+} from "./task-deadline";
 
 type Distribution = { name: string; count: number };
 export type AnalyticsSnapshot = {
@@ -46,7 +52,13 @@ export type AnalyticsSnapshot = {
     blocked: number;
     estimatedMinutes: number | null;
   }[];
-  deadlines: { id: string; title: string; projectId: string; dueAt: string }[];
+  deadlines: {
+    id: string;
+    title: string;
+    projectId: string;
+    dueAt: string;
+    deadlineAt: string | null;
+  }[];
   activity: { id: string; action: string; createdAt: string }[];
 };
 
@@ -80,12 +92,12 @@ export class AnalyticsService {
         COUNT(*)::int AS tasks,
         COUNT(*) FILTER (WHERE "completedAt" IS NOT NULL)::int AS completed,
         COUNT(*) FILTER (WHERE status = 'IN_PROGRESS')::int AS "inProgress",
-        COUNT(*) FILTER (WHERE "completedAt" IS NULL AND "dueAt" < ${start})::int AS overdue,
-        COUNT(*) FILTER (WHERE "completedAt" IS NULL AND "dueAt" >= ${start} AND "dueAt" < ${upcomingEnd})::int AS upcoming,
+        COUNT(*) FILTER (WHERE ${overdueSql("", now, start)})::int AS overdue,
+        COUNT(*) FILTER (WHERE "completedAt" IS NULL AND ${effectiveDueSql("")} >= ${start} AND ${effectiveDueSql("")} < ${upcomingEnd} AND ${timedPendingSql("", now)})::int AS upcoming,
         SUM("estimatedMinutes")::float8 AS "estimatedMinutes",
         COUNT(*) FILTER (WHERE "estimatedMinutes" IS NULL)::int AS "missingEstimates",
         COUNT(*) FILTER (WHERE "completedAt" IS NOT NULL AND "dueAt" IS NOT NULL)::int AS "completedWithDeadline",
-        COUNT(*) FILTER (WHERE "completedAt" IS NOT NULL AND ("completedAt" + interval '7 hours')::date <= ("dueAt" + interval '7 hours')::date)::int AS "onTime",
+        COUNT(*) FILTER (WHERE ${onTimeSql("")})::int AS "onTime",
         COALESCE((SELECT jsonb_agg(row_to_json(s)) FROM (
           SELECT ws.name, ws.color, s.count FROM (
             SELECT "workflowStatusId", COUNT(*)::int AS count FROM tasks GROUP BY "workflowStatusId"
@@ -107,15 +119,15 @@ export class AnalyticsService {
         COALESCE((SELECT jsonb_agg(row_to_json(s)) FROM (
           SELECT p.id, p.name, COUNT(t.id)::int AS total,
             COUNT(t.id) FILTER (WHERE t."completedAt" IS NOT NULL)::int AS completed,
-            COUNT(t.id) FILTER (WHERE t."completedAt" IS NULL AND t."dueAt" < ${start})::int AS overdue,
+            COUNT(t.id) FILTER (WHERE ${overdueSql("t", now, start)})::int AS overdue,
             COUNT(t.id) FILTER (WHERE t.status = 'BLOCKED')::int AS blocked,
             SUM(t."estimatedMinutes")::float8 AS "estimatedMinutes"
           FROM projects p LEFT JOIN tasks t ON t."projectId" = p.id GROUP BY p.id, p.name
           ORDER BY p.name, p.id LIMIT 50
         ) s), '[]') AS progress,
         COALESCE((SELECT jsonb_agg(row_to_json(s)) FROM (
-          SELECT id, title, "projectId", "dueAt" AT TIME ZONE 'UTC' AS "dueAt" FROM tasks WHERE "completedAt" IS NULL AND "dueAt" >= ${start}
-            AND "dueAt" < ${upcomingEnd} ORDER BY "dueAt", id LIMIT 10
+          SELECT id, title, "projectId", "dueAt" AT TIME ZONE 'UTC' AS "dueAt", "deadlineAt" AT TIME ZONE 'UTC' AS "deadlineAt" FROM tasks WHERE "completedAt" IS NULL AND ${effectiveDueSql("")} >= ${start}
+            AND ${effectiveDueSql("")} < ${upcomingEnd} AND ${timedPendingSql("", now)} ORDER BY ${effectiveDueSql("")}, id LIMIT 10
         ) s), '[]') AS deadlines,
         COALESCE((SELECT jsonb_agg(row_to_json(s)) FROM (
           SELECT a.id, a.action, a."createdAt" AT TIME ZONE 'UTC' AS "createdAt" FROM "AuditLog" a
