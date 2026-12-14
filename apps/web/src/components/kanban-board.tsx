@@ -17,17 +17,22 @@ import {
   taskTransitions,
   workflowName,
 } from "@/lib/core-types";
+import { deadlineState, formatDeadline } from "@/lib/task-deadline";
+import { useDeadlineClock } from "@/lib/use-deadline-clock";
+import { DeadlineBadge } from "./deadline-badge";
 
 function Card({
   task,
   locked,
   t,
   locale,
+  now,
   onOpen,
   onDelete,
   actions,
 }: {
   task: TaskSummary;
+  now: number;
   locked: boolean;
   t: CoreText;
   locale: "vi" | "en";
@@ -47,6 +52,16 @@ function Card({
     id: "card:" + task.id,
     disabled: locked || isDragging,
   });
+  const deadline = deadlineState(task.deadlineAt, task.completedAt, now);
+  const badge = (deadline === "DUE_SOON" || deadline === "OVERDUE") && (
+    <DeadlineBadge
+      deadlineAt={task.deadlineAt}
+      completedAt={task.completedAt}
+      now={now}
+      t={t}
+      locale={locale}
+    />
+  );
   return (
     <li ref={dropRef} data-over={isDropTarget}>
       <article
@@ -114,8 +129,16 @@ function Card({
             label={t[task.priority as keyof CoreText] ?? task.priority}
           />
           {task.dueAt && (
-            <span className={task.overdue ? "task-overdue" : ""}>
-              {displayDate(task.dueAt, locale)}
+            <span
+              className={
+                (task.deadlineAt ? deadline === "OVERDUE" : task.overdue)
+                  ? "task-overdue"
+                  : ""
+              }
+            >
+              {task.deadlineAt
+                ? formatDeadline(task.deadlineAt, locale)
+                : displayDate(task.dueAt, locale)}
             </span>
           )}
           {task.progress > 0 && <span>{task.progress}%</span>}
@@ -130,12 +153,17 @@ function Card({
             ))}
           </div>
         )}
-        {task.assignees.length > 0 && (
-          <AvatarGroup
-            names={task.assignees.map((a) => a.member.membership.user.name)}
-            users={task.assignees.map((a) => a.member.membership.user)}
-            workspaceId={task.workspaceId}
-          />
+        {(task.assignees.length > 0 || badge) && (
+          <div className="kanban-card-people">
+            {task.assignees.length > 0 && (
+              <AvatarGroup
+                names={task.assignees.map((a) => a.member.membership.user.name)}
+                users={task.assignees.map((a) => a.member.membership.user)}
+                workspaceId={task.workspaceId}
+              />
+            )}
+            {badge}
+          </div>
         )}
         {actions}
       </article>
@@ -211,6 +239,10 @@ export function KanbanBoard({
   ) => void;
 }) {
   const dragged = useRef(false);
+  const now = useDeadlineClock(
+    tasks.map((task) => task.deadlineAt),
+    tasks[0]?.workspaceId ?? "",
+  );
   return (
     <DragDropProvider
       onDragStart={() => {
@@ -344,6 +376,7 @@ export function KanbanBoard({
                   task={task}
                   locked={locked}
                   locale={locale}
+                  now={now}
                   t={t}
                   onOpen={onOpen}
                   onDelete={onDelete}

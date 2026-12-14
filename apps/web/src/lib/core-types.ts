@@ -156,6 +156,13 @@ export type TaskSummary = {
   priority: string;
   startAt: string | null;
   dueAt: string | null;
+  completionTime: string | null;
+  deadlineAt: string | null;
+  deadlineMode:
+    | "NONE"
+    | "DATE_ONLY"
+    | "ESTIMATED_DURATION"
+    | "FIXED_COMPLETION_TIME";
   completedAt: string | null;
   deletedAt: string | null;
   createdById: string | null;

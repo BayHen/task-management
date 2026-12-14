@@ -1,5 +1,6 @@
 import { Prisma, Priority, TaskStatus } from "@prisma/client";
 import { z } from "zod";
+import { effectiveDueSql } from "./task-deadline";
 
 const day = z.iso.date();
 export const analyticsQuery = z
@@ -63,7 +64,9 @@ export function analyticsScope(
     const to = new Date(
       new Date(`${q.to}T00:00:00+07:00`).getTime() + 86400000,
     );
-    tasks.push(Prisma.sql`t."dueAt" >= ${from} AND t."dueAt" < ${to}`);
+    tasks.push(
+      Prisma.sql`${effectiveDueSql("t")} >= ${from} AND ${effectiveDueSql("t")} < ${to}`,
+    );
   }
   return Prisma.sql`WITH projects AS MATERIALIZED (
     SELECT p.* FROM "Project" p WHERE ${Prisma.join(projects, " AND ")}

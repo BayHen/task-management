@@ -12,7 +12,16 @@ import { z } from "zod";
 import { PrismaService } from "./prisma.service";
 import { personalTaskCondition, PersonalTaskView } from "./personal-task";
 import { PermissionService, Transaction } from "./permission.service";
-import { queueNotification } from "./notification.service";
+import { queueDeadlineNotice, queueNotification } from "./notification.service";
+import {
+  DeadlineFields,
+  deadlineMode,
+  deadlineState,
+  effectiveDeadline,
+  notOverdueWhere,
+  overdueWhere,
+  validateDeadline,
+} from "./task-deadline";
 import {
   input,
   taskCreate,
@@ -203,17 +212,19 @@ export class TaskService {
     return position;
   }
   private dto(task: TaskRecord) {
+    const now = new Date();
     return {
       ...task,
       hiddenFromKanban: hiddenFromKanban(task),
       commentCount: task._count.comments,
       attachmentCount: task._count.attachments,
       progress: task.status === "DONE" ? 100 : 0,
+      deadlineMode: deadlineMode(task),
       overdue:
-        !task.completedAt &&
         !task.deletedAt &&
-        !!task.dueAt &&
-        task.dueAt < new Date(),
+        (task.deadlineAt
+          ? deadlineState(task.deadlineAt, task.completedAt, now) === "OVERDUE"
+          : !task.completedAt && !!task.dueAt && task.dueAt < now),
     };
   }
   private capabilities(
@@ -331,17 +342,8 @@ export class TaskService {
         const now = new Date();
         where.AND =
           q.overdue === "true"
-            ? [{ deletedAt: null, completedAt: null, dueAt: { lt: now } }]
-            : [
-                {
-                  OR: [
-                    { deletedAt: { not: null } },
-                    { completedAt: { not: null } },
-                    { dueAt: null },
-                    { dueAt: { gte: now } },
-                  ],
-                },
-              ];
+            ? [{ deletedAt: null, ...overdueWhere(now) }]
+            : [{ OR: [{ deletedAt: { not: null } }, notOverdueWhere(now)] }];
       }
       if (q.unscheduled === "true") {
         where.AND = [
@@ -478,6 +480,11 @@ export class TaskService {
   create(wid: string, pid: string, uid: string, body: unknown) {
     const data = input(taskCreate, body);
     dates(data.startAt, data.dueAt);
+    // Persist the exact creation instant the same-day deadline is derived from.
+    const createdAt = new Date();
+    const deadline: DeadlineFields = { ...data, createdAt };
+    validateDeadline(deadline, data);
+    const deadlineAt = effectiveDeadline(deadline);
     return this.db.$transaction(async (tx) => {
       await this.policy.lockProject(tx, wid, pid);
       const c = await this.context(tx, wid, pid, uid, true);
@@ -496,6 +503,8 @@ export class TaskService {
         data: {
           ...fields,
           id,
+          createdAt,
+          deadlineAt,
           workflowStatusId: workflow.id,
           workspaceId: wid,
           projectId: pid,
@@ -522,6 +531,7 @@ export class TaskService {
           recipientId,
           kind: "TASK_ASSIGNED",
         });
+      await queueDeadlineNotice(tx, task.id);
       return this.result(
         tx,
         await tx.task.findUniqueOrThrow({ where: { id: task.id }, include }),
@@ -534,15 +544,48 @@ export class TaskService {
     return this.db.$transaction(async (tx) => {
       await this.policy.lockProject(tx, wid, pid);
       const { task } = await this.task(tx, wid, pid, tid, uid, true, expected);
-      dates(
-        data.startAt === undefined ? task.startAt : data.startAt,
-        data.dueAt === undefined ? task.dueAt : data.dueAt,
-      );
+      const next: DeadlineFields = {
+        startAt: data.startAt === undefined ? task.startAt : data.startAt,
+        dueAt: data.dueAt === undefined ? task.dueAt : data.dueAt,
+        estimatedMinutes:
+          data.estimatedMinutes === undefined
+            ? task.estimatedMinutes
+            : data.estimatedMinutes,
+        completionTime:
+          data.completionTime === undefined
+            ? task.completionTime
+            : data.completionTime,
+        // Same-day deadlines always count from the original creation time.
+        createdAt: task.createdAt,
+      };
+      dates(next.startAt, next.dueAt);
+      validateDeadline(next, data);
+      // Only an actual change of a deadline input re-evaluates the deadline, so
+      // untouched historical tasks keep their date-only behavior.
+      const touched =
+        next.startAt?.getTime() !== task.startAt?.getTime() ||
+        next.dueAt?.getTime() !== task.dueAt?.getTime() ||
+        next.estimatedMinutes !== task.estimatedMinutes ||
+        next.completionTime !== task.completionTime;
+      const deadlineAt = touched ? effectiveDeadline(next) : task.deadlineAt;
+      const revised = deadlineAt?.getTime() !== task.deadlineAt?.getTime();
       const result = await tx.task.update({
         where: { id: tid, workspaceId: wid, projectId: pid },
-        data: { ...data, version: { increment: 1 } },
+        data: {
+          ...data,
+          // A new revision invalidates every queued event of the previous deadline.
+          ...(revised
+            ? {
+                deadlineAt,
+                deadlineNotice: "NONE",
+                deadlineRevision: { increment: 1 },
+              }
+            : {}),
+          version: { increment: 1 },
+        },
         include,
       });
+      if (revised) await queueDeadlineNotice(tx, tid);
       await this.audit(tx, wid, pid, uid, "task.updated", tid, {
         ...(data.priority !== undefined && data.priority !== task.priority
           ? { priority: [task.priority, data.priority] }
@@ -556,8 +599,22 @@ export class TaskService {
               ],
             }
           : {}),
+        ...(revised
+          ? {
+              deadlineAt: [
+                task.deadlineAt?.toISOString() ?? null,
+                deadlineAt?.toISOString() ?? null,
+              ],
+            }
+          : {}),
       });
-      return this.result(tx, result, uid);
+      return this.result(
+        tx,
+        revised
+          ? await tx.task.findUniqueOrThrow({ where: { id: tid }, include })
+          : result,
+        uid,
+      );
     }, options);
   }
   transition(
@@ -617,6 +674,8 @@ export class TaskService {
           true,
         );
       }
+      if (task.completedAt && data.status !== "DONE")
+        await queueDeadlineNotice(tx, tid);
       await this.audit(tx, wid, pid, uid, "task.status_changed", tid, {
         status: [task.status, data.status],
         workflowStatusId: [task.workflowStatusId, workflow.id],
@@ -700,6 +759,8 @@ export class TaskService {
             recipientId: person.userId,
             kind: "TASK_REASSIGNED",
           });
+      // Newly eligible assignees get the current deadline stage; existing ones are deduped.
+      await queueDeadlineNotice(tx, tid);
       return this.result(tx, result, uid);
     }, options);
   }
@@ -743,8 +804,10 @@ export class TaskService {
         where: { workspaceId: wid, projectId: pid, id: { in: ids } },
         data: { priority, version: { increment: 1 } },
       });
-      for (const id of ids)
+      for (const id of ids) {
         await this.audit(tx, wid, pid, uid, "task.bulk_updated", id);
+        if (assigneeIds !== undefined) await queueDeadlineNotice(tx, id);
+      }
       return { count };
     }, options);
   }
@@ -955,6 +1018,11 @@ export class TaskService {
           workspaceId: wid,
           userId,
         })),
+      });
+      // Deadline events follow the task, else delivery drops them as superseded.
+      await tx.notificationOutbox.updateMany({
+        where: { workspaceId: wid, taskId: tid, deadlineAt: { not: null } },
+        data: { projectId: data.projectId },
       });
       await this.audit(tx, wid, data.projectId, uid, "task.moved", tid, {
         projectId: [pid, data.projectId],

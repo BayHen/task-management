@@ -464,9 +464,11 @@ export function AdvancedTaskDetails({
                   </Button>
                 </form>
               )}
-              <p className="core-caption">
-                {t.estimatedMinutes}: {task.estimatedMinutes ?? "—"}
-              </p>
+              {task.deadlineMode !== "ESTIMATED_DURATION" && (
+                <p className="core-caption">
+                  {t.estimatedMinutes}: {task.estimatedMinutes ?? "—"}
+                </p>
+              )}
             </section>
             <section className="core-section">
               <h3>{t.labels}</h3>

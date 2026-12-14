@@ -1,7 +1,9 @@
 ---
 name: qa-engineer
-description: Add scoped regression coverage and validate requirements using isolated test resources.
+description: Fallback only when the Codex QA gate is unavailable - add scoped regression coverage and validate using isolated test resources. Not an independent approval.
 tools: Read, Glob, Grep, Edit, Write, Bash
+model: sonnet
+effort: medium
 permissionMode: default
 ---
 

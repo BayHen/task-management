@@ -2,6 +2,8 @@
 name: frontend-engineer
 description: Implement scoped Next.js interface changes and their frontend regression tests.
 tools: Read, Glob, Grep, Edit, Write, Bash
+model: sonnet
+effort: medium
 permissionMode: default
 ---
 

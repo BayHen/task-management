@@ -24,6 +24,10 @@ import {
   notificationCategories,
   notificationEnabled,
 } from "./notification-preference";
+import { dueSoonMs } from "./task-deadline";
+
+/** The deadline revision, stage window, task state or assignee changed after queueing. */
+class DeadlineSupersededError extends Error {}
 
 export async function queueNotification(
   tx: Transaction,
@@ -36,6 +40,8 @@ export async function queueNotification(
     kind: string;
     dedupeKey?: string;
     notifyActor?: boolean;
+    deadlineAt?: Date;
+    deadlineRevision?: number;
   },
 ) {
   if (data.actorId === data.recipientId && !data.notifyActor) return;
@@ -76,6 +82,78 @@ export async function queueNotification(
       skipDuplicates: true,
     });
   else await tx.notificationOutbox.create({ data: record });
+}
+
+/**
+ * Advances the task's deadline notice stage (compare-and-set on revision + stage) and
+ * queues the current stage's event for every current assignee. The dedupe key
+ * (task, revision, stage, recipient) makes repeated calls idempotent, so callers such
+ * as assignment changes may invoke it freely to reach newly eligible assignees.
+ */
+export async function queueDeadlineNotice(
+  tx: Transaction,
+  taskId: string,
+  now = new Date(),
+) {
+  const task = await tx.task.findUnique({
+    where: { id: taskId },
+    include: { assignees: true, project: true },
+  });
+  if (
+    !task?.deadlineAt ||
+    task.deletedAt ||
+    task.completedAt ||
+    task.project.archivedAt
+  )
+    return false;
+  const left = task.deadlineAt.getTime() - now.getTime();
+  const due = left <= 0 ? "OVERDUE" : left <= dueSoonMs ? "DUE_SOON" : "NONE";
+  const rank = { NONE: 0, DUE_SOON: 1, OVERDUE: 2 } as const;
+  let stage = task.deadlineNotice;
+  if (rank[due] > rank[stage]) {
+    // Raw SQL leaves updatedAt alone (a notice is not a user edit) without
+    // overwriting the timestamp of an edit committed after the read above.
+    const count =
+      await tx.$executeRaw`UPDATE "Task" SET "deadlineNotice"=${due}::"DeadlineNotice" WHERE id=${task.id}::uuid AND "deadlineRevision"=${task.deadlineRevision} AND "deadlineNotice"=${stage}::"DeadlineNotice"`;
+    // A concurrent sweep or edit already moved this revision on; it queues the events.
+    if (!count) return false;
+    stage = due;
+  }
+  // A due-soon warning whose window already expired is never (re)sent.
+  if (stage === "NONE" || (stage === "DUE_SOON" && due !== "DUE_SOON"))
+    return false;
+  const kind = stage === "OVERDUE" ? "TASK_OVERDUE" : "DEADLINE_APPROACHING";
+  for (const person of task.assignees) {
+    const dedupeKey = `deadline:${task.id}:${task.deadlineRevision}:${stage}:${person.userId}`;
+    await queueNotification(tx, {
+      workspaceId: task.workspaceId,
+      projectId: task.projectId,
+      taskId: task.id,
+      actorId: task.project.ownerId,
+      recipientId: person.userId,
+      kind,
+      deadlineAt: task.deadlineAt,
+      deadlineRevision: task.deadlineRevision,
+      dedupeKey,
+      notifyActor: true,
+    });
+    // Re-assigned within the same stage: revive an event that was suppressed (never
+    // delivered) while this person was unassigned. Delivered events stay deduplicated.
+    await tx.notificationOutbox.updateMany({
+      where: {
+        dedupeKey,
+        processedAt: { not: null },
+        lastError: "Deadline superseded",
+      },
+      data: {
+        processedAt: null,
+        lastError: null,
+        attempts: 0,
+        nextAttemptAt: new Date(),
+      },
+    });
+  }
+  return true;
 }
 
 @Injectable()
@@ -186,12 +264,22 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       { every: 3600000 },
       { name: "reminders", opts },
     );
+    await this.queue.upsertJobScheduler(
+      "deadlines",
+      // Bounds delivery latency inside the 10-minute warning window; the sweep is index-only.
+      { every: 15000 },
+      { name: "deadlines", opts },
+    );
     if (this.stopping) return;
     this.worker = new Worker(
       "taskflow-notifications",
       async (job) => {
         const work =
-          job.name === "reminders" ? this.queueReminders() : this.deliver();
+          job.name === "reminders"
+            ? this.queueReminders()
+            : job.name === "deadlines"
+              ? this.queueDeadlines()
+              : this.deliver();
         this.activeJobs.add(work);
         try {
           await work;
@@ -243,7 +331,13 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     let cursor: string | undefined;
     while (true) {
       const tasks = await this.db.task.findMany({
-        where: { deletedAt: null, completedAt: null, dueAt: { lte: soon } },
+        // Time-specific deadlines are handled by queueDeadlines().
+        where: {
+          deletedAt: null,
+          completedAt: null,
+          deadlineAt: null,
+          dueAt: { lte: soon },
+        },
         include: { assignees: true, project: true },
         orderBy: { id: "asc" },
         take: 100,
@@ -276,6 +370,84 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Durable sweep: catches up after worker/Redis downtime because notice stages live in Postgres. */
+  async queueDeadlines(now = new Date()) {
+    const soon = new Date(now.getTime() + dueSoonMs);
+    let cursor: string | undefined;
+    while (true) {
+      const tasks = await this.db.task.findMany({
+        where: {
+          deletedAt: null,
+          completedAt: null,
+          project: { archivedAt: null },
+          OR: [
+            { deadlineNotice: "NONE", deadlineAt: { lte: soon } },
+            { deadlineNotice: "DUE_SOON", deadlineAt: { lte: now } },
+          ],
+          // Keyset paging: processed rows leave the predicate, so a Prisma cursor could skip rows.
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: { id: true },
+        orderBy: { id: "asc" },
+        take: 100,
+      });
+      for (const task of tasks)
+        await this.db.$transaction((tx) =>
+          queueDeadlineNotice(tx, task.id, now),
+        );
+      if (tasks.length < 100) break;
+      cursor = tasks[tasks.length - 1]!.id;
+    }
+  }
+
+  private async deadlineCurrent(
+    tx: Transaction,
+    event: {
+      kind: string;
+      taskId: string | null;
+      workspaceId: string;
+      recipientId: string;
+      projectId: string | null;
+      deadlineAt: Date | null;
+      deadlineRevision: number | null;
+    },
+  ) {
+    const reminder =
+      event.kind === "DEADLINE_APPROACHING" || event.kind === "TASK_OVERDUE";
+    if (!event.deadlineAt) {
+      if (!reminder || !event.taskId) return true;
+      // A date-only reminder is obsolete once the task has a timed deadline or is finished.
+      return !!(await tx.task.findFirst({
+        where: {
+          id: event.taskId,
+          workspaceId: event.workspaceId,
+          deletedAt: null,
+          completedAt: null,
+          deadlineAt: null,
+        },
+        select: { id: true },
+      }));
+    }
+    if (!event.taskId) return false;
+    if (event.kind === "DEADLINE_APPROACHING" && event.deadlineAt <= new Date())
+      return false;
+    return !!(await tx.task.findFirst({
+      where: {
+        id: event.taskId,
+        workspaceId: event.workspaceId,
+        ...(event.projectId ? { projectId: event.projectId } : {}),
+        deletedAt: null,
+        completedAt: null,
+        deadlineAt: event.deadlineAt,
+        // Events queued before revisions existed (NULL) belong to revision 0.
+        deadlineRevision: event.deadlineRevision ?? 0,
+        project: { archivedAt: null },
+        assignees: { some: { userId: event.recipientId } },
+      },
+      select: { id: true },
+    }));
+  }
+
   async deliver() {
     if (this.busy) return;
     this.busy = true;
@@ -305,7 +477,10 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
               const preference = await tx.notificationPreference.findUnique({
                 where: { userId: event.recipientId },
               });
+              // Drop events for superseded deadline revisions, finished/deleted tasks or stale due-soon warnings.
+              const current = await this.deadlineCurrent(tx, event);
               if (
+                current &&
                 preference?.inApp !== false &&
                 notificationEnabled(event.kind, preference?.categories)
               )
@@ -318,10 +493,12 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
                     taskId: event.taskId,
                     recipientId: event.recipientId,
                     kind: event.kind,
+                    deadlineAt: event.deadlineAt,
                   },
                   update: {},
                 });
               if (
+                current &&
                 preference?.email &&
                 notificationEnabled(event.kind, preference.categories)
               )
@@ -340,7 +517,10 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
                 });
               await tx.notificationOutbox.update({
                 where: { id },
-                data: { processedAt: new Date() },
+                data: {
+                  processedAt: new Date(),
+                  ...(current ? {} : { lastError: "Deadline superseded" }),
+                },
               });
             } catch (error) {
               const denied =
@@ -439,7 +619,10 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     if (!claimed) return;
     const event = claimed.outbox;
     try {
-      const providerId = await this.db.$transaction(
+      // Revalidate in a short transaction, then call the provider outside it so no row
+      // lock or connection is held across the network request. A revocation, deadline
+      // change or completion committed after this check can still race one in-flight send.
+      const mail = await this.db.$transaction(
         async (tx) => {
           await this.policy.lockWorkspace(tx, event.workspaceId);
           await this.policy.workspace(tx, event.workspaceId, event.recipientId);
@@ -465,18 +648,19 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
           });
           if (recipient.email !== claimed.recipientEmail)
             throw new ForbiddenException();
-          let mail;
+          if (!(await this.deadlineCurrent(tx, event)))
+            throw new DeadlineSupersededError();
           try {
-            mail = mailSchema.parse(
+            return mailSchema.parse(
               openEmail(claimed.payload!, this.env.JWT_SECRET),
             );
           } catch {
             throw new EmailDeliveryError(false);
           }
-          return this.email.send(mail);
         },
         { timeout: 15000 },
       );
+      const providerId = await this.email.send(mail);
       await this.db.notificationDelivery.updateMany({
         where: {
           id: claimed.id,
@@ -495,6 +679,32 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
         await reconcileEmailEvents(tx, providerId);
       });
     } catch (error) {
+      // A deadline reminder whose recipient lost eligibility (access, preference, email)
+      // is cancelled like a superseded one; other notifications keep the FAILED contract.
+      const ineligible =
+        error instanceof ForbiddenException ||
+        error instanceof NotFoundException;
+      if (
+        error instanceof DeadlineSupersededError ||
+        (event.deadlineAt && ineligible)
+      ) {
+        await this.db.notificationDelivery.updateMany({
+          where: {
+            id: claimed.id,
+            status: "SENDING",
+            claimedAt: claimed.claimedAt,
+          },
+          data: {
+            status: "CANCELLED",
+            claimedAt: null,
+            payload: null,
+            lastError: ineligible
+              ? "Recipient no longer eligible"
+              : "Deadline superseded",
+          },
+        });
+        return;
+      }
       const permanent =
         error instanceof ForbiddenException ||
         error instanceof NotFoundException ||
@@ -581,10 +791,23 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     });
     const people = new Map(actors.map((actor) => [actor.user.id, actor.user]));
     const byEvent = new Map(events.map((event) => [event.id, event.actorId]));
+    const tasks = await this.db.task.findMany({
+      where: {
+        workspaceId: wid,
+        deletedAt: null,
+        projectId: { in: ids },
+        id: {
+          in: items.flatMap((item) => (item.taskId ? [item.taskId] : [])),
+        },
+      },
+      select: { id: true, title: true },
+    });
+    const titles = new Map(tasks.map((task) => [task.id, task.title]));
     return {
       items: items.map((item) => ({
         ...item,
         actor: people.get(byEvent.get(item.outboxId) ?? "") ?? null,
+        taskTitle: titles.get(item.taskId ?? "") ?? null,
       })),
       total,
       unreadCount,

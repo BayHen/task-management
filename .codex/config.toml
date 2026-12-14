@@ -3,3 +3,15 @@
 # Does not retroactively change a running session or restrict external-tool side effects.
 approval_policy = "on-request"
 sandbox_mode = "read-only"
+# Medium by default; raise per run (-c model_reasoning_effort=high) for security/concurrency reviews.
+model_reasoning_effort = "medium"
+
+# Legacy multi-agent flag off. In Codex 0.177 this does not remove the collaboration
+# (spawn_agent) tools, so "no subagents by default" is enforced by AGENTS.md instructions.
+[features]
+multi_agent = false
+
+# Runtime caps on agent threads/nesting if subagents are ever used.
+[agents]
+max_threads = 2
+max_depth = 1

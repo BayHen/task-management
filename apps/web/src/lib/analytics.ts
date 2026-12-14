@@ -35,7 +35,13 @@ export type Analytics = {
     completionRate: number;
     health: string;
   }[];
-  deadlines: { id: string; title: string; projectId: string; dueAt: string }[];
+  deadlines: {
+    id: string;
+    title: string;
+    projectId: string;
+    dueAt: string;
+    deadlineAt: string | null;
+  }[];
   activity: { id: string; action: string; createdAt: string }[];
   asOf: string;
 };

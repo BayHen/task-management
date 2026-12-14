@@ -2,6 +2,8 @@
 name: backend-engineer
 description: Implement scoped NestJS services, API contracts and worker behavior with backend tests.
 tools: Read, Glob, Grep, Edit, Write, Bash
+model: sonnet
+effort: medium
 permissionMode: default
 ---
 

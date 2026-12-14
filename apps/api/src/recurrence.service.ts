@@ -9,7 +9,12 @@ import { z } from "zod";
 import { input } from "./domain-input";
 import { PermissionService } from "./permission.service";
 import { PrismaService } from "./prisma.service";
-import { queueNotification } from "./notification.service";
+import { queueDeadlineNotice, queueNotification } from "./notification.service";
+import {
+  deadlineMode,
+  effectiveDeadline,
+  schedulingDay,
+} from "./task-deadline";
 
 const rule = z
   .object({
@@ -297,8 +302,42 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
                     },
                     _max: { position: true },
                   });
+                  // Resolve the occurrence's own deadline from its own creation instant;
+                  // never copy the source task's absolute deadlineAt.
+                  // Timed sources are laid out on the Asia/Ho_Chi_Minh scheduling calendar the
+                  // deadline resolver uses, keeping the source's day span (0 for same-day), so
+                  // a UTC recurrence cannot turn a same-day task into a multi-day one.
+                  // Date-only sources keep the historical single-day occurrence.
+                  const timed = [
+                    "ESTIMATED_DURATION",
+                    "FIXED_COMPLETION_TIME",
+                  ].includes(deadlineMode(source));
+                  const zone = timed ? "Asia/Ho_Chi_Minh" : recurrence.timezone;
+                  const span =
+                    timed && source.startAt && source.dueAt
+                      ? (dateOnly(schedulingDay(source.dueAt)).getTime() -
+                          dateOnly(schedulingDay(source.startAt)).getTime()) /
+                        86400000
+                      : 0;
+                  const dueDay = new Date(
+                    dateOnly(day).getTime() + span * 86400000,
+                  )
+                    .toISOString()
+                    .slice(0, 10);
+                  const schedule = {
+                    startAt: source.startAt
+                      ? localBoundary(day, zone, false)
+                      : null,
+                    dueAt: source.dueAt
+                      ? localBoundary(dueDay, zone, true)
+                      : null,
+                    estimatedMinutes: source.estimatedMinutes,
+                    completionTime: source.completionTime,
+                    createdAt: new Date(),
+                  };
                   const task = await tx.task.create({
                     data: {
+                      ...schedule,
                       workspaceId: source.workspaceId,
                       projectId: source.projectId,
                       title: source.title,
@@ -306,14 +345,8 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
                       priority: source.priority,
                       status: "TODO",
                       workflowStatusId: workflow.id,
-                      startAt: source.startAt
-                        ? localBoundary(day, recurrence.timezone, false)
-                        : null,
-                      dueAt: source.dueAt
-                        ? localBoundary(day, recurrence.timezone, true)
-                        : null,
                       createdById: source.createdById,
-                      estimatedMinutes: source.estimatedMinutes,
+                      deadlineAt: effectiveDeadline(schedule),
                       position: (last._max.position ?? 0) + 1,
                     },
                   });
@@ -352,6 +385,7 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
                       recipientId,
                       kind: "TASK_ASSIGNED",
                     });
+                  await queueDeadlineNotice(tx, task.id);
                 }
                 const nextDate = nextRecurrenceDate(
                   day,

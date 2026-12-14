@@ -9,6 +9,7 @@ import {
 import { input } from "./domain-input";
 import { PermissionService } from "./permission.service";
 import { PrismaService } from "./prisma.service";
+import { effectiveDueSql, overdueSql, timedPendingSql } from "./task-deadline";
 
 const workloadQuery = analyticsQuery.safeExtend({
   page: z.coerce.number().int().min(1).max(100000).default(1),
@@ -61,8 +62,8 @@ export class WorkloadService {
         SELECT t."userId", p.id, p.name, COUNT(*)::int AS assigned FROM allocations t
         JOIN projects p ON p.id = t."projectId" GROUP BY t."userId", p.id, p.name
       ), day_counts AS MATERIALIZED (
-        SELECT t."userId", (t."dueAt" + interval '7 hours')::date::text AS day, COUNT(*)::int AS count
-        FROM allocations t WHERE t."completedAt" IS NULL AND t."dueAt" >= ${from} AND t."dueAt" < ${to}
+        SELECT t."userId", (${effectiveDueSql("t")} + interval '7 hours')::date::text AS day, COUNT(*)::int AS count
+        FROM allocations t WHERE t."completedAt" IS NULL AND ${effectiveDueSql("t")} >= ${from} AND ${effectiveDueSql("t")} < ${to}
         GROUP BY t."userId", day
       ), members AS MATERIALIZED (
         SELECT m."userId", u.name, m."capacityMinutesPerWeek" FROM "Membership" m JOIN "User" u ON u.id = m."userId"
@@ -75,8 +76,8 @@ export class WorkloadService {
           SELECT m.*, COUNT(a.id)::int AS assigned,
             COUNT(a.id) FILTER (WHERE a."completedAt" IS NULL)::int AS active,
             COUNT(a.id) FILTER (WHERE a."completedAt" IS NOT NULL)::int AS completed,
-            COUNT(a.id) FILTER (WHERE a."completedAt" IS NULL AND a."dueAt" < ${start})::int AS overdue,
-            COUNT(a.id) FILTER (WHERE a."completedAt" IS NULL AND a."dueAt" >= ${start} AND a."dueAt" < ${next})::int AS upcoming,
+            COUNT(a.id) FILTER (WHERE ${overdueSql("a", now, start)})::int AS overdue,
+            COUNT(a.id) FILTER (WHERE a."completedAt" IS NULL AND ${effectiveDueSql("a")} >= ${start} AND ${effectiveDueSql("a")} < ${next} AND ${timedPendingSql("a", now)})::int AS upcoming,
             COALESCE(SUM(1.0 / a.shares), 0)::float8 AS "allocatedTasks",
             SUM(a."estimatedMinutes" / a.shares) FILTER (WHERE a."completedAt" IS NULL)::float8 AS "allocatedMinutes",
             COUNT(a.id) FILTER (WHERE a."completedAt" IS NULL AND a."estimatedMinutes" IS NULL)::int AS "missingEstimates",
