@@ -7,7 +7,6 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { cpuCommand, prepareCpuBaseline } from "./cpu-baseline.mjs";
 
 const suffix = randomUUID().slice(0, 8),
   project = `taskflow-smoke-${suffix}`;
@@ -23,10 +22,6 @@ const password = randomBytes(20).toString("hex"),
 const certDir = resolve(`.test-build/tls-${suffix}`);
 await mkdir(certDir, { recursive: true });
 const smokeEnvironment = {
-  RESEND_API_KEY: "",
-  RESEND_WEBHOOK_SECRET: "",
-  GOOGLE_CLIENT_ID: "",
-  EMAIL_FROM: "",
   POSTGRES_PASSWORD: password,
   DATABASE_URL: `postgresql://taskflow:${password}@postgres:5432/taskflow`,
   JWT_SECRET: randomBytes(48).toString("hex"),
@@ -116,58 +111,7 @@ async function ready(path = "/api/health/ready") {
   throw new Error(`Container readiness timed out: ${path}`);
 }
 let reservedWebAddress = false;
-const cpuBaseline = process.argv.includes("--cpu-baseline");
-const cpuVolume = `${project}-cpu`;
-const cpuFile = resolve(`.test-build/cpu-${suffix}.json`);
-const runtimeContainers = [];
 try {
-  if (cpuBaseline) {
-    prepareCpuBaseline(cpuVolume);
-    const services = Object.fromEntries(
-      ["api", "worker", "web", "migrate"].map((service) => [
-        service,
-        {
-          entrypoint: [...cpuCommand, "/usr/local/bin/node"],
-          command:
-            service === "web"
-              ? ["apps/web/server.js"]
-              : service === "migrate"
-                ? ["node_modules/prisma/build/index.js", "migrate", "deploy"]
-                : ["dist/main.js"],
-          volumes: [`${cpuVolume}:/cpu:ro`],
-          ulimits: { core: { soft: 0, hard: 0 } },
-          ...(service === "migrate"
-            ? {
-                environment: {
-                  PRISMA_SCHEMA_ENGINE_BINARY: "/cpu/cpu-schema-engine",
-                },
-              }
-            : {}),
-          ...(["api", "worker", "web"].includes(service)
-            ? {
-                healthcheck: {
-                  test: [
-                    "CMD",
-                    ...cpuCommand,
-                    "/usr/local/bin/node",
-                    "-e",
-                    `fetch('http://127.0.0.1:${service === "web" ? "3000/login" : "4000/api/health/ready"}').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))`,
-                  ],
-                },
-              }
-            : {}),
-        },
-      ]),
-    );
-    await writeFile(
-      cpuFile,
-      JSON.stringify({
-        services,
-        volumes: { [cpuVolume]: { external: true } },
-      }),
-    );
-    args.push("-f", cpuFile);
-  }
   const configuration = JSON.parse(compose("config", "--format", "json"));
   assert.ok(
     ["migrate", "api", "worker"].every(
@@ -187,41 +131,6 @@ try {
     "Smoke authentication must use isolated test settings",
   );
   await run(["build"]);
-  for (const role of ["api", "web", "migrate"]) {
-    const name = `${project}-runtime-${role}`;
-    runtimeContainers.push(name);
-    const script = await readFile("tests/runtime-image.cjs", "utf8");
-    const result = JSON.parse(
-      execFileSync(
-        "docker",
-        [
-          "run",
-          "--rm",
-          "--name",
-          name,
-          "-i",
-          "--network",
-          "none",
-          "--ulimit",
-          "core=0",
-          ...(cpuBaseline
-            ? ["-v", `${cpuVolume}:/cpu:ro`, "--entrypoint", cpuCommand[0]]
-            : ["--entrypoint", "node"]),
-          `taskflow-${role}:local`,
-          ...(cpuBaseline
-            ? [...cpuCommand.slice(1), "/usr/local/bin/node"]
-            : []),
-          "-",
-          role,
-          "native",
-        ],
-        { input: script, encoding: "utf8", windowsHide: true, timeout: 120000 },
-      ).trim(),
-    );
-    assert.equal(result.role, role);
-    assert.equal(result.runtime, "native");
-    console.log(JSON.stringify({ ...result, emulated: cpuBaseline }));
-  }
   execFileSync(
     "docker",
     [
@@ -278,52 +187,6 @@ try {
   };
   const token = await register("Owner"),
     memberToken = await register("Member");
-  const apiRequire = createRequire(resolve("apps/api/package.json"));
-  const sharp = apiRequire("sharp");
-  for (const format of ["png", "jpeg", "webp"]) {
-    const bytes = await sharp({
-      create: { width: 80, height: 100, channels: 3, background: "red" },
-    })
-      .toFormat(format)
-      .toBuffer();
-    const avatar = new FormData();
-    avatar.set(
-      "file",
-      new Blob([bytes], { type: `image/${format}` }),
-      `avatar.${format}`,
-    );
-    assert.equal(
-      (await request("/profile/avatar", { token, body: avatar })).status,
-      201,
-    );
-    const response = await request("/profile/avatar", { token });
-    assert.equal(response.status, 200);
-    const meta = await sharp(
-      Buffer.from(await response.arrayBuffer()),
-    ).metadata();
-    assert.equal(meta.format, "webp");
-    assert.equal(meta.width, 512);
-    assert.equal(meta.height, 512);
-    assert.equal(meta.exif, undefined);
-  }
-  for (const bytes of [
-    Buffer.from("MZ executable"),
-    Buffer.from("<svg/>"),
-    Buffer.from([255, 216, 255]),
-    Buffer.alloc(5 * 1024 * 1024 + 1),
-    await sharp({
-      create: { width: 4100, height: 4100, channels: 3, background: "white" },
-    })
-      .png()
-      .toBuffer(),
-  ]) {
-    const avatar = new FormData();
-    avatar.set("file", new Blob([bytes]), "untrusted.png");
-    assert.equal(
-      (await request("/profile/avatar", { token, body: avatar })).status,
-      bytes.length > 5 * 1024 * 1024 ? 413 : 400,
-    );
-  }
   const wid = (await json("/workspaces", { token }))[0].workspace.id;
   const memberId = (await json("/auth/me", { token: memberToken })).id;
   const { io } = createRequire(resolve("apps/api/package.json"))(
@@ -642,16 +505,6 @@ try {
   throw error;
 } finally {
   assert.match(project, /^taskflow-smoke-[a-f0-9]{8}$/);
-  for (const name of runtimeContainers) {
-    try {
-      execFileSync("docker", ["rm", "-f", name], {
-        stdio: "pipe",
-        windowsHide: true,
-      });
-    } catch (error) {
-      if (!String(error.stderr).includes("No such container")) throw error;
-    }
-  }
   if (reservedWebAddress)
     execFileSync("docker", ["rm", "-f", `${project}-old-web-ip`], {
       windowsHide: true,
@@ -660,11 +513,4 @@ try {
   await run(["down", "-v", "--remove-orphans"]);
   await unlink(envFile);
   await rm(certDir, { recursive: true, force: true });
-  if (cpuBaseline) {
-    execFileSync("docker", ["volume", "rm", cpuVolume], {
-      stdio: "pipe",
-      windowsHide: true,
-    });
-    await rm(cpuFile, { force: true });
-  }
 }

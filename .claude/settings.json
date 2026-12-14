@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "defaultMode": "default",
+    "disableBypassPermissionsMode": "disable",
+    "disableAutoMode": "disable",
+    "allow": [
+      "Edit(./**)",
+      "Bash(git status --short)",
+      "Bash(git diff --check)",
+      "Bash(pnpm lint)",
+      "Bash(pnpm typecheck)",
+      "Bash(pnpm test)",
+      "Bash(pnpm build)"
+    ],
+    "ask": [
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git merge *)",
+      "Bash(git reset *)",
+      "Bash(git clean *)",
+      "Bash(ssh *)",
+      "Bash(scp *)",
+      "Bash(docker *)",
+      "Bash(pnpm db:migrate)",
+      "Bash(gh workflow run *)",
+      "Bash(python infrastructure/scripts/operate.py *)",
+      "Bash(python infrastructure/scripts/gateway.py *)"
+    ],
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(!**/.env.example)",
+      "Read(**/*.env)",
+      "Read(**/*.key)",
+      "Read(**/*private*.pem)",
+      "Read(**/storage-state*.json)",
+      "Read(**/session-private/**)",
+      "Read(**/recovery-private-*/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.taskflow/**)",
+      "Read(~/.codex/auth.json)",
+      "Read(~/.claude/.credentials.json)",
+      "Edit(**/.env)",
+      "Edit(**/.env.*)",
+      "Edit(!**/.env.example)",
+      "Edit(**/*.env)",
+      "Edit(**/*.key)",
+      "Edit(**/*private*.pem)",
+      "Edit(**/storage-state*.json)",
+      "Edit(**/session-private/**)",
+      "Edit(**/recovery-private-*/**)",
+      "Edit(~/.ssh/**)",
+      "Edit(~/.aws/**)",
+      "Edit(~/.taskflow/**)",
+      "Edit(~/.codex/auth.json)",
+      "Edit(~/.claude/.credentials.json)",
+      "Edit(/pnpm-lock.yaml)",
+      "Edit(/apps/api/prisma/migrations/*/migration.sql)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 30,
+            "command": "node -e 'const p=require(\"path\"),r=process.env.CLAUDE_PROJECT_DIR||process.cwd();let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const f=JSON.parse(d).tool_input?.file_path;if(!f)return;const rel=p.relative(r,f);if(rel.startsWith(\"..\")||p.isAbsolute(rel))return;require(\"child_process\").spawnSync(process.execPath,[p.join(r,\"node_modules/prettier/bin/prettier.cjs\"),\"--write\",\"--ignore-unknown\",f],{cwd:r,stdio:\"ignore\"})})'"
+          }
+        ]
+      }
+    ]
+  }
+}
