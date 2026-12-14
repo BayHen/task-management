@@ -1,0 +1,5 @@
+#:schema https://developers.openai.com/codex/config-schema.json
+# Reviewer defaults for trusted projects; higher-priority policies/CLI flags can override them.
+# Does not retroactively change a running session or restrict external-tool side effects.
+approval_policy = "on-request"
+sandbox_mode = "read-only"
