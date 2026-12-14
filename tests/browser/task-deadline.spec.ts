@@ -116,8 +116,9 @@ test("deadline indicators, live transitions and conditional deadline inputs", as
   const boundaryAt = Date.parse(boundary.deadlineAt);
   await page.clock.pauseAt(boundaryAt - 10 * minute - 1);
   await expect(badge("Boundary task")).toHaveCount(0);
-  // Allow the view's 25ms timer guard after each boundary.
-  await page.clock.runFor(26);
+  // The view's timer fires exactly 25ms after each boundary; Playwright maps wall
+  // time to timer ticks with sub-ms float rounding, so advance 27ms, not 26.
+  await page.clock.runFor(27);
   await expect(badge("Boundary task")).toHaveAttribute(
     "data-state",
     "due-soon",
@@ -126,12 +127,12 @@ test("deadline indicators, live transitions and conditional deadline inputs", as
     "color",
     /rgb\((137, 89, 0|242, 202, 114)\)/,
   );
-  await page.clock.runFor(10 * minute - 26);
+  await page.clock.runFor(10 * minute - 27);
   await expect(badge("Boundary task")).toHaveAttribute(
     "data-state",
     "due-soon",
   );
-  await page.clock.runFor(26);
+  await page.clock.runFor(27);
   await expect(badge("Boundary task")).toHaveAttribute("data-state", "overdue");
   await expect(badge("Boundary task")).toHaveCSS(
     "color",
