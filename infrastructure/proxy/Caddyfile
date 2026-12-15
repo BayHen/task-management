@@ -15,9 +15,9 @@
 	}
 	reverse_proxy 127.0.0.1:18081
 }
-{$PROD_HOST} {
+{$LIVE_HOST} {
 	request_body {
 		max_size 12MB
 	}
-	reverse_proxy 127.0.0.1:18082
+	reverse_proxy 127.0.0.1:18081
 }

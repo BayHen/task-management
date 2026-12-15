@@ -6,7 +6,7 @@ services:
     network_mode: host
     environment:
       STG_HOST: ${STG_HOST:?Set STG_HOST}
-      PROD_HOST: ${PROD_HOST:?Set PROD_HOST}
+      LIVE_HOST: ${LIVE_HOST:?Set LIVE_HOST}
       STG_ALLOWED_CIDR: ${STG_ALLOWED_CIDR:?Set staging allowlist}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
