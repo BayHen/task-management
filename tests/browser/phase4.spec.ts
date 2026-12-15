@@ -75,7 +75,12 @@ async function register(name: string) {
 function monitor(page: Page) {
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
   page.on("console", (message) => {
-    if (message.type() === "error") errors.push(`console: ${message.text()}`);
+    // A signed-out guest page probes the refresh cookie, so that 401 is expected.
+    const guestProbe =
+      message.location().url.endsWith("/auth/refresh") &&
+      message.text().includes("401");
+    if (message.type() === "error" && !guestProbe)
+      errors.push(`console: ${message.text()}`);
   });
   page.on("requestfailed", (request) => {
     if (request.failure()?.errorText !== "net::ERR_ABORTED")
@@ -87,7 +92,7 @@ function monitor(page: Page) {
     if (
       response.status() >= 400 &&
       response.url().startsWith(api) &&
-      !response.url().endsWith("/auth/refresh")
+      !(response.status() === 401 && response.url().endsWith("/auth/refresh"))
     )
       errors.push(`http: ${response.status()} ${response.url()}`);
   });

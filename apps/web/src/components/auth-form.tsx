@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { authFormSchema, type AuthFields } from "@/lib/form-schema";
@@ -19,6 +19,7 @@ import { FlowArt } from "@/components/flow-art";
 import {
   authenticate,
   logout,
+  restore,
   ApiError,
   LogoutPendingError,
   StaleAuthOperation,
@@ -27,6 +28,38 @@ import { coreDictionary } from "@/lib/core-dictionary";
 import { dictionary } from "@/lib/dictionary";
 import { usePreferences } from "@/lib/store";
 import { GoogleLogin } from "./google-login";
+// Guest-only pages: a session is proven by restoring it, never by token presence.
+export function GuestAuthForm({ register = false }: { register?: boolean }) {
+  const router = useRouter();
+  const { locale } = usePreferences();
+  const [guest, setGuest] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    // Forced: a token left in memory must be re-proven against the refresh cookie.
+    restore(true)
+      .then((ok) => {
+        if (!active) return;
+        if (ok) router.replace("/dashboard");
+        else setGuest(true);
+      })
+      .catch((error) => {
+        if (!active) return;
+        if (error instanceof StaleAuthOperation) setAttempt((v) => v + 1);
+        // Pending logout or an unreachable server: the form reports both on submit.
+        else setGuest(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [router, attempt]);
+  if (guest) return <AuthForm register={register} />;
+  return (
+    <main className="management-main">
+      <p role="status">{coreDictionary[locale].loading}</p>
+    </main>
+  );
+}
 export function AuthForm({
   register: isRegister = false,
   onSuccess,

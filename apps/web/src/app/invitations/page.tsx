@@ -12,7 +12,9 @@ import {
   StaleAuthOperation,
   logout,
   LogoutPendingError,
+  ApiError,
 } from "@/lib/api";
+import { invitationToken } from "@/lib/form-schema";
 import { usePreferences } from "@/lib/store";
 import { coreDictionary, message } from "@/lib/core-dictionary";
 export default function Page() {
@@ -103,9 +105,16 @@ export default function Page() {
               );
               setToken("");
               await client.invalidateQueries({ queryKey: ["workspaces"] });
-              router.push(`/workspaces/${result.workspaceId}/settings`);
+              router.push(`/workspaces/${result.workspaceId}/projects`);
             } catch (e) {
-              setError(message(t, e));
+              const status = e instanceof ApiError ? e.status : 0;
+              setError(
+                status === 400
+                  ? t.invitationInvalid
+                  : status === 409
+                    ? t.invitationMember
+                    : message(t, e),
+              );
             } finally {
               setBusy(false);
             }
@@ -117,9 +126,9 @@ export default function Page() {
               name="token"
               required
               minLength={32}
-              maxLength={128}
+              maxLength={2048}
               value={token}
-              onChange={(e) => setToken(e.target.value)}
+              onChange={(e) => setToken(invitationToken(e.target.value))}
               autoComplete="off"
             />
           </Field>
