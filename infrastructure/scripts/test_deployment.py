@@ -139,7 +139,7 @@ class DeploymentTests(unittest.TestCase):
             validate_environment("stg", values)
 
     def test_restricted_gateway(self):
-        values = {"STG_HOST": "stg.taskflow.test", "PROD_HOST": "taskflow.test", "STG_ALLOWED_CIDR": "8.8.8.8/32"}
+        values = {"STG_HOST": "stg.taskflow.test", "LIVE_HOST": "taskflow.test", "STG_ALLOWED_CIDR": "8.8.8.8/32"}
         validate_gateway(values)
         for cidr in ("0.0.0.0/0", "::/0", "", "127.0.0.1/32"):
             with self.assertRaises(ValueError):

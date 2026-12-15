@@ -99,7 +99,7 @@ def validate_manifest(manifest, target):
 
 
 def validate_gateway(values):
-    hosts = [values.get(k, "") for k in ("STG_HOST", "PROD_HOST")]
+    hosts = [values.get(k, "") for k in ("STG_HOST", "LIVE_HOST")]
     require(hosts[0] != hosts[1], "Distinct hostnames required")
     for host in hosts:
         require(re.fullmatch(r"(?=.{1,253}$)[a-z0-9]+(?:[.-][a-z0-9]+)+", host)
