@@ -169,18 +169,20 @@ jobs:
           printf 'Host live\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  UserKnownHostsFile ~/.ssh/known_hosts\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
       - name: Sync source, upload manifest and deploy
         run: |
-          scp candidate/release.json live:/opt/taskflow/stg/candidate.json
+          scp candidate/release.json "live:/opt/taskflow/stg/candidate-$SOURCE_SHA.json"
           ssh live bash -s -- "$SOURCE_SHA" <<'REMOTE'
           set -euo pipefail
           cd /opt/taskflow/stg/source
+          M=/opt/taskflow/stg/candidate-$1.json
+          test -f /opt/taskflow/stg/current.json # fail closed: first deployment needs separate authorization
           test "$(git branch --show-current)" = staging
           test -z "$(git status --porcelain)"
           git fetch --quiet origin staging
           test "$(git rev-parse FETCH_HEAD)" = "$1"
           git merge --ff-only "$1"
           test "$(git rev-parse HEAD)" = "$1"
-          test "$(python3 -c 'import json;print(json.load(open("/opt/taskflow/stg/candidate.json"))["source"])')" = "$1"
-          python3 infrastructure/scripts/operate.py deploy stg /opt/taskflow/stg/candidate.json --authorize-remote-change
+          test "$(python3 -c 'import json;print(json.load(open("'"$M"'"))["source"])')" = "$1"
+          python3 infrastructure/scripts/operate.py deploy stg "$M" --authorize-remote-change
           REMOTE
       - name: Verify HTTPS readiness and current release
         run: |
@@ -190,9 +192,9 @@ jobs:
             [ "$i" = 6 ] && { echo "Readiness failed (curl=$ok http=$code)"; exit 1; }
             sleep 10
           done
-          current=$(ssh live bash -s <<'REMOTE'
-          python3 -c 'import json;print(json.load(open("/opt/taskflow/stg/current.json"))["source"])'
+          ssh live bash -s -- "$SOURCE_SHA" "$LIVE_URL" <<'REMOTE'
+          set -euo pipefail
+          cmp /opt/taskflow/stg/current.json "/opt/taskflow/stg/candidate-$1.json"
+          grep -Fqx -- "WEB_ORIGIN=$2" /opt/taskflow/stg/.env
           REMOTE
-          )
-          test "$current" = "$SOURCE_SHA"
           echo "Deployed $SOURCE_SHA to $LIVE_URL" >> "$GITHUB_STEP_SUMMARY"
