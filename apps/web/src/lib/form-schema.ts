@@ -18,3 +18,7 @@ export function authFormSchema(register: boolean) {
     });
 }
 export type AuthFields = z.infer<ReturnType<typeof authFormSchema>>;
+// Inviters copy the whole link, so accept it as well as the bare token.
+export function invitationToken(value: string) {
+  return value.match(/#token=([\w-]+)/)?.[1] ?? value.trim();
+}

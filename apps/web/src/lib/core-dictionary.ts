@@ -204,6 +204,9 @@ export const coreDictionary = {
     revoke: "Revoke",
     accept: "Accept invitation",
     token: "Invitation token",
+    invitationInvalid:
+      "This invitation is invalid, expired, revoked, already used, or was sent to a different email.",
+    invitationMember: "You are already a member of this workspace.",
     invitationHelp:
       "Open your invitation link, or paste its token here. Sign in with the invited email first.",
     delivery: "Delivery",
@@ -513,6 +516,9 @@ export const coreDictionary = {
     revoke: "Thu hồi",
     accept: "Chấp nhận lời mời",
     token: "Mã lời mời",
+    invitationInvalid:
+      "Lời mời không hợp lệ, đã hết hạn, đã bị thu hồi, đã được dùng hoặc được gửi cho email khác.",
+    invitationMember: "Bạn đã là thành viên của không gian này.",
     invitationHelp:
       "Mở liên kết lời mời hoặc dán mã vào đây. Đăng nhập bằng email được mời trước.",
     delivery: "Cách gửi",
