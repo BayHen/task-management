@@ -129,5 +129,72 @@ jobs:
           name: staging-candidate-${{ github.sha }}
           path: release.json
           retention-days: 14
-      - name: Remote execution remains disabled
-        run: echo 'Candidate prepared. Remote deployment requires separate authorization, constrained SSH credentials and real staging acceptance. No VPS commands are executed by this workflow.'
+      - name: Candidate summary
+        run: echo 'Candidate prepared. The deploy job runs only when TASKFLOW_LIVE_DEPLOY_ENABLED is true.'
+  deploy:
+    # Live = the STG stack. Opt-in via repository variable; reuses operate.py gates (backup, migrate, NRO check).
+    needs: manifest
+    if: github.ref == 'refs/heads/staging' && vars.TASKFLOW_LIVE_DEPLOY_ENABLED == 'true'
+    environment: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      SOURCE_SHA: ${{ github.sha }}
+      SSH_HOST: ${{ secrets.TASKFLOW_SSH_HOST }}
+      SSH_USER: ${{ secrets.TASKFLOW_SSH_USER }}
+      LIVE_URL: ${{ vars.TASKFLOW_LIVE_URL }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-candidate-${{ github.sha }}
+          path: candidate
+      - name: Verify candidate is still the newest staging commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$LIVE_URL" =~ ^https://[a-z0-9.-]+$ ]]
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9.:-]+$ && "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          test "$(jq -r .source candidate/release.json)" = "$SOURCE_SHA"
+          test "$(gh api "repos/${{ github.repository }}/git/ref/heads/staging" --jq .object.sha)" = "$SOURCE_SHA"
+      - name: Configure pinned SSH identity
+        env:
+          SSH_KEY: ${{ secrets.TASKFLOW_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.TASKFLOW_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id; chmod 600 ~/.ssh/id
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host live\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  UserKnownHostsFile ~/.ssh/known_hosts\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
+      - name: Sync source, upload manifest and deploy
+        run: |
+          scp candidate/release.json "live:/opt/taskflow/stg/candidate-$SOURCE_SHA.json"
+          ssh live bash -s -- "$SOURCE_SHA" <<'REMOTE'
+          set -euo pipefail
+          cd /opt/taskflow/stg/source
+          M=/opt/taskflow/stg/candidate-$1.json
+          test -f /opt/taskflow/stg/current.json # fail closed: first deployment needs separate authorization
+          test "$(git branch --show-current)" = staging
+          test -z "$(git status --porcelain)"
+          git fetch --quiet origin staging
+          test "$(git rev-parse FETCH_HEAD)" = "$1"
+          git merge --ff-only "$1"
+          test "$(git rev-parse HEAD)" = "$1"
+          test "$(python3 -c 'import json;print(json.load(open("'"$M"'"))["source"])')" = "$1"
+          python3 infrastructure/scripts/operate.py deploy stg "$M" --authorize-remote-change
+          REMOTE
+      - name: Verify HTTPS readiness and current release
+        run: |
+          for i in 1 2 3 4 5 6; do
+            ok=0; code=$(curl --silent --max-time 30 -o /dev/null -w '%{http_code}' "$LIVE_URL/api/health/ready") || ok=1
+            [ "$ok" = 0 ] && [ "$code" = 200 ] && break
+            [ "$i" = 6 ] && { echo "Readiness failed (curl=$ok http=$code)"; exit 1; }
+            sleep 10
+          done
+          ssh live bash -s -- "$SOURCE_SHA" "$LIVE_URL" <<'REMOTE'
+          set -euo pipefail
+          cmp /opt/taskflow/stg/current.json "/opt/taskflow/stg/candidate-$1.json"
+          grep -Fqx -- "WEB_ORIGIN=$2" /opt/taskflow/stg/.env
+          REMOTE
+          echo "Deployed $SOURCE_SHA to $LIVE_URL" >> "$GITHUB_STEP_SUMMARY"
