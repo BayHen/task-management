@@ -410,23 +410,43 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       projectId: string | null;
       deadlineAt: Date | null;
       deadlineRevision: number | null;
+      dedupeKey: string | null;
     },
   ) {
     const reminder =
       event.kind === "DEADLINE_APPROACHING" || event.kind === "TASK_OVERDUE";
     if (!event.deadlineAt) {
       if (!reminder || !event.taskId) return true;
-      // A date-only reminder is obsolete once the task has a timed deadline or is finished.
-      return !!(await tx.task.findFirst({
+      // A date-only reminder is obsolete once the task has a timed deadline, is finished,
+      // archived, unassigned from the recipient, or its due date left the reminder's stage.
+      const task = await tx.task.findFirst({
         where: {
           id: event.taskId,
           workspaceId: event.workspaceId,
+          ...(event.projectId ? { projectId: event.projectId } : {}),
           deletedAt: null,
           completedAt: null,
           deadlineAt: null,
+          project: { archivedAt: null },
+          assignees: { some: { userId: event.recipientId } },
         },
-        select: { id: true },
-      }));
+        select: { dueAt: true },
+      });
+      if (!task?.dueAt) return false;
+      const now = Date.now();
+      const due = task.dueAt.getTime();
+      if (event.kind === "TASK_OVERDUE") return due < now;
+      if (due < now || due > now + 86400000) return false;
+      // queueReminders() keys approaching events by the due date; older key formats skip this.
+      const prefix = `${event.taskId}:${event.recipientId}:DEADLINE_APPROACHING:`;
+      const period = event.dedupeKey?.startsWith(prefix)
+        ? event.dedupeKey.slice(prefix.length)
+        : undefined;
+      const keyed =
+        !!period &&
+        !Number.isNaN(Date.parse(period)) &&
+        new Date(period).toISOString() === period;
+      return !keyed || period === task.dueAt.toISOString();
     }
     if (!event.taskId) return false;
     if (event.kind === "DEADLINE_APPROACHING" && event.deadlineAt <= new Date())

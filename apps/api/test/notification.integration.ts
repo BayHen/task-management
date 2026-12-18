@@ -870,6 +870,75 @@ async function run() {
       const open = await db.task.findUniqueOrThrow({
         where: { id: revival.id },
       });
+      const soon = new Date(Date.now() + 3600000);
+      const approaching = "DEADLINE_APPROACHING";
+      const prefix = `${revival.id}:${u3.id}:${approaching}:`;
+      await service.setPreference(u3.id, { inApp: true, email: true });
+      async function checkDate(
+        dueAt: Date | null,
+        valid: boolean,
+        dedupeKey: string | null = null,
+        overrides: Partial<typeof baseEvent> = {},
+      ) {
+        await db.task.update({
+          where: { id: revival.id },
+          data: { deadlineAt: null, dueAt },
+        });
+        const event = await db.notificationOutbox.create({
+          data: { ...baseEvent, kind: approaching, dedupeKey, ...overrides },
+        });
+        await until(async () => !!(await readEvent(event.id)).processedAt);
+        const where = { outboxId: event.id };
+        assert.equal(
+          (await readEvent(event.id)).lastError,
+          valid ? null : "Deadline superseded",
+          dedupeKey ?? event.kind,
+        );
+        assert.equal(await db.notification.count({ where }), Number(valid));
+        if (!valid)
+          assert.equal(await db.notificationDelivery.count({ where }), 0);
+      }
+      await checkDate(null, false);
+      await checkDate(past, false);
+      await checkDate(new Date(Date.now() + 90000000), false, "legacy-far");
+      await checkDate(
+        soon,
+        false,
+        prefix + new Date(+soon + 1000).toISOString(),
+      );
+      await checkDate(soon, false, null, { kind: "TASK_OVERDUE" });
+      await checkDate(soon, false, null, { projectId: other.id });
+      await checkDate(soon, false, null, { recipientId: lead.id });
+      await db.project.update({
+        where: { id: project2.id },
+        data: { archivedAt: new Date() },
+      });
+      await checkDate(soon, false);
+      await db.project.update({
+        where: { id: project2.id },
+        data: { archivedAt: null },
+      });
+      const stale = await db.notificationOutbox.create({
+        data: { ...baseEvent, processedAt: new Date() },
+      });
+      const mail = await db.notificationDelivery.create({
+        data: { outboxId: stale.id, provider: "EMAIL", status: "PENDING" },
+      });
+      const readMail = () =>
+        db.notificationDelivery.findUniqueOrThrow({ where: { id: mail.id } });
+      await until(
+        async () => !["PENDING", "SENDING"].includes((await readMail()).status),
+      );
+      assert.equal((await readMail()).status, "CANCELLED");
+      assert.equal((await readMail()).lastError, "Deadline superseded");
+      assert.ok(!sent.some((key) => key.includes(stale.id)));
+      await checkDate(soon, true, prefix + soon.toISOString());
+      await checkDate(soon, true);
+      await checkDate(past, true, null, { kind: "TASK_OVERDUE" });
+      await db.task.update({
+        where: { id: revival.id },
+        data: { dueAt: open.dueAt },
+      });
       for (const state of [
         { deadlineAt: past },
         {
@@ -1053,6 +1122,11 @@ async function run() {
             where: { outboxId: carried!.id, projectId: target.id },
           })) === 1,
       );
+      await db.task.update({
+        where: { id: revival.id },
+        data: { deletedAt: null },
+      });
+      await checkDate(soon, true, prefix + "legacy");
     } finally {
       emailService.available = originalEmail.available;
       emailService.send = originalEmail.send;
