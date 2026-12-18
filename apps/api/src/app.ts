@@ -198,7 +198,12 @@ export async function createApp(env: Env) {
     origin: env.WEB_ORIGIN,
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "X-Request-Id"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "X-Request-Id",
+      "Idempotency-Key",
+    ],
     exposedHeaders: ["X-Request-Id"],
   });
   app.setGlobalPrefix("api");

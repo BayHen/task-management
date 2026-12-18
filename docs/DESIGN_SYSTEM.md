@@ -46,4 +46,4 @@ Tailwind 4 with semantic CSS variables; existing shadcn-compatible Radix/CVA But
 
 ## Localization and documentation
 
-Vietnamese default and English messages have matching typed keys. Labels for search, navigation, themes, password visibility and close controls are translated. Technical source/docs are English. See DESIGN_REDESIGN.md for the audit and rationale, DESIGN_VALIDATION.md for actual checks, and ROADMAP.md for future modules.
+Vietnamese default and English messages have matching typed keys. Labels for search, navigation, themes, password visibility and close controls are translated. Technical source/docs are English. See ROADMAP.md for future modules.

@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
@@ -37,6 +38,7 @@ function MemberContent({
   t: import("@/lib/core-dictionary").CoreText;
 }) {
   const { locale } = usePreferences();
+  const toHref = useHref();
   const p = profileText[locale];
   const [page, setPage] = useState(1);
   const member = useQuery({
@@ -103,7 +105,7 @@ function MemberContent({
       {user.projects.length ? (
         user.projects.map((project) => (
           <p key={project.id}>
-            <Link href={`/workspaces/${wid}/projects/${project.id}`}>
+            <Link href={toHref(`/workspaces/${wid}/projects/${project.id}`)}>
               {project.name}
             </Link>
           </p>
@@ -116,7 +118,9 @@ function MemberContent({
         user.tasks.map((task) => (
           <p key={task.id}>
             <Link
-              href={`/workspaces/${wid}/projects/${task.projectId}/tasks/${task.id}`}
+              href={toHref(
+                `/workspaces/${wid}/projects/${task.projectId}/tasks/${task.id}`,
+              )}
             >
               {task.title}
             </Link>
@@ -138,7 +142,9 @@ function MemberContent({
           <p key={item.id}>
             {activityLabels[locale]?.[item.action] ?? item.action} ·{" "}
             <Link
-              href={`/workspaces/${wid}/projects/${item.projectId}${item.kind === "task" ? `/tasks/${item.resourceId}` : ""}`}
+              href={toHref(
+                `/workspaces/${wid}/projects/${item.projectId}${item.kind === "task" ? `/tasks/${item.resourceId}` : ""}`,
+              )}
             >
               {item.name}
             </Link>

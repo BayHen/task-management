@@ -11,6 +11,7 @@ import { PrismaService } from "./prisma.service";
 import { PermissionService } from "./permission.service";
 import { ENV, Env } from "./config";
 import { preferenceInput } from "./profile-input";
+import { vietnamDayStart } from "./analytics-input";
 import {
   effectiveDueSql,
   onTimeSql,
@@ -227,7 +228,7 @@ export class ProfileWorkService {
         >(Prisma.sql`
         SELECT COUNT(*)::int AS assigned, COUNT(*) FILTER (WHERE t.status='DONE')::int AS completed,
         COUNT(*) FILTER (WHERE t.status='IN_PROGRESS')::int AS "inProgress", COUNT(*) FILTER (WHERE t.status='TODO')::int AS todo,
-        COUNT(*) FILTER (WHERE ${overdueSql("t", now)})::int AS overdue,
+        COUNT(*) FILTER (WHERE ${overdueSql("t", now, vietnamDayStart(now))})::int AS overdue,
         COUNT(*) FILTER (WHERE t."completedAt" IS NULL AND ${timedPendingSql("t", now)} AND (${effectiveDueSql("t")} AT TIME ZONE 'UTC' AT TIME ZONE ${timezone})::date=(NOW() AT TIME ZONE ${timezone})::date)::int AS "dueToday",
         COUNT(*) FILTER (WHERE t."completedAt" IS NULL AND ${timedPendingSql("t", now)} AND (${effectiveDueSql("t")} AT TIME ZONE 'UTC' AT TIME ZONE ${timezone})::date>(NOW() AT TIME ZONE ${timezone})::date)::int AS upcoming,
         COUNT(*) FILTER (WHERE t."completedAt" BETWEEN ${start} AND ${end})::int AS "completedInRange",

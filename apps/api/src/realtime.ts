@@ -182,7 +182,8 @@ export function attachRealtime(app: INestApplication, env: Env) {
             workspaceId: event.workspaceId,
             projectId: event.projectId,
             entityType: event.entityType,
-            entityId: event.entityId,
+            // Project-less events (a purged project) skip the visibility check, so omit the id.
+            ...(event.projectId ? { entityId: event.entityId } : {}),
             action: event.action,
             ...(event.action === "task.status_changed" &&
             Array.isArray(workflowStatusIds) &&

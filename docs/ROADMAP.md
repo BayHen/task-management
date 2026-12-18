@@ -26,4 +26,4 @@ Separate module for natural-language creation, summaries, breakdown, prioritizat
 
 ## Evidence
 
-See VALIDATION.md for actual executed checks. Planned deliverables are not completed features. Independent ChatGPT review is documented in FOUNDATION_REVIEW.md.
+Planned deliverables are not completed features. Executed checks are in CI runs; historical review reports are in Git history.

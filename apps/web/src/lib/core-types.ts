@@ -17,6 +17,7 @@ export type Project = {
   id: string;
   workspaceId: string;
   name: string;
+  slug: string;
   description: string;
   ownerId: string;
   status: string;

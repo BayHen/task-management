@@ -25,6 +25,7 @@ import {
   notificationEnabled,
 } from "./notification-preference";
 import { dueSoonMs } from "./task-deadline";
+import { vietnamDayStart } from "./analytics-input";
 
 /** The deadline revision, stage window, task state or assignee changed after queueing. */
 class DeadlineSupersededError extends Error {}
@@ -346,7 +347,8 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       if (!tasks.length) break;
       for (const task of tasks) {
         if (!task.dueAt || task.project.archivedAt) continue;
-        const overdue = task.dueAt < now;
+        // Date-only: overdue once the Vietnam due day has passed, like every task view.
+        const overdue = task.dueAt < vietnamDayStart(now);
         const kind = overdue ? "TASK_OVERDUE" : "DEADLINE_APPROACHING";
         const period = overdue
           ? now.toISOString().slice(0, 10)
@@ -435,8 +437,9 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       if (!task?.dueAt) return false;
       const now = Date.now();
       const due = task.dueAt.getTime();
-      if (event.kind === "TASK_OVERDUE") return due < now;
-      if (due < now || due > now + 86400000) return false;
+      const dayStart = vietnamDayStart(new Date(now)).getTime();
+      if (event.kind === "TASK_OVERDUE") return due < dayStart;
+      if (due < dayStart || due > now + 86400000) return false;
       // queueReminders() keys approaching events by the due date; older key formats skip this.
       const prefix = `${event.taskId}:${event.recipientId}:DEADLINE_APPROACHING:`;
       const period = event.dedupeKey?.startsWith(prefix)

@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -39,6 +40,7 @@ export function TaskComments({
   locale: string;
 }) {
   const client = useQueryClient();
+  const toHref = useHref();
   const input = useRef<HTMLTextAreaElement>(null);
   const [view, setView] = useState<"all" | "comments" | "history">("comments");
   const tabs = [
@@ -285,7 +287,9 @@ export function TaskComments({
                     className={comment.parentId ? "task-comment-reply" : ""}
                   >
                     <Link
-                      href={`/workspaces/${base.split("/")[2]}/members/${comment.author.id}`}
+                      href={toHref(
+                        `/workspaces/${base.split("/")[2]}/members/${comment.author.id}`,
+                      )}
                     >
                       <Avatar
                         name={comment.author.name}
@@ -296,7 +300,9 @@ export function TaskComments({
                     <div className="task-comment-content">
                       <div className="task-comment-meta">
                         <Link
-                          href={`/workspaces/${base.split("/")[2]}/members/${comment.author.id}`}
+                          href={toHref(
+                            `/workspaces/${base.split("/")[2]}/members/${comment.author.id}`,
+                          )}
                         >
                           <strong>{comment.author.name}</strong>
                         </Link>

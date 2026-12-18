@@ -133,6 +133,15 @@ async function run() {
       orderBy: { date: "asc" },
     });
     assert.equal(generated[0]!.task.status, "TODO");
+    // Occurrences keep the board's 1024 ordering gap.
+    assert.equal(
+      generated[1]!.task.position - generated[0]!.task.position,
+      1024,
+    );
+    assert.equal(
+      generated[2]!.task.position - generated[1]!.task.position,
+      1024,
+    );
     assert.equal(
       generated[0]!.task.dueAt?.toISOString(),
       "2026-12-01T16:59:59.999Z",
@@ -337,6 +346,254 @@ async function run() {
     assert.equal(
       generatedFixed.deadlineAt?.toISOString(),
       new Date(`${dueDay}T09:05:00+07:00`).toISOString(),
+    );
+
+    // Lock order: a user write holding the project lock that then touches the
+    // rule must not deadlock with the worker, and the worker must honor it.
+    const lockedSource = await request(tasksPath, owner.token, {
+      title: "Recurring lock order",
+      dueAt: `${today}T23:59:59.999+07:00`,
+    });
+    assert.equal(lockedSource.status, 201);
+    const lockedId = ((await lockedSource.json()) as { id: string }).id;
+    assert.equal(
+      (
+        await request(
+          `${tasksPath}/${lockedId}/recurrence`,
+          owner.token,
+          {
+            version: await taskVersion(lockedId),
+            unit: "DAILY",
+            interval: 1,
+            timezone: "Asia/Ho_Chi_Minh",
+            anchorDate: today,
+            endDate: today,
+          },
+          "PUT",
+        )
+      ).status,
+      200,
+    );
+    const lockedRule = await db.taskRecurrence.findUniqueOrThrow({
+      where: { sourceTaskId: lockedId },
+    });
+    // Earlier rules past their end date can still enter the candidate list
+    // and block on this workspace before the worker reaches lockedRule.
+    await db.taskRecurrence.updateMany({
+      where: {
+        sourceTask: { workspaceId: wid },
+        id: { not: lockedRule.id },
+        pausedAt: null,
+      },
+      data: { pausedAt: new Date() },
+    });
+    let worker: Promise<void> | undefined;
+    await db.$transaction(
+      async (tx) => {
+        await app.get(PermissionService).lockProject(tx, wid, project.id);
+        const { pid } = (
+          await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`
+        )[0]!;
+        worker = service.processDue();
+        // Deterministic: wait until the worker is blocked behind this transaction.
+        for (let i = 0; ; i++) {
+          const rows = await db.$queryRaw<
+            { blocked: boolean }[]
+          >`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))) AS blocked`;
+          if (rows[0]!.blocked) break;
+          assert.ok(i < 500, "worker never reached the project lock");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        // Same lock sequence as save()/pause(): project lock, then the rule row.
+        await tx.taskRecurrence.update({
+          where: { id: lockedRule.id },
+          data: { lastError: null },
+        });
+      },
+      { timeout: 30000 },
+    );
+    await worker;
+    // A deadlock would abort either this transaction or the worker's tick.
+    assert.equal(
+      await db.taskOccurrence.count({ where: { recurrenceId: lockedRule.id } }),
+      1,
+      "worker must generate once after the user write commits",
+    );
+
+    // Exhausted ordering space pauses the rule instead of retrying every tick.
+    const fullSource = await request(tasksPath, owner.token, {
+      title: "Recurring full column",
+      dueAt: `${today}T23:59:59.999+07:00`,
+    });
+    assert.equal(fullSource.status, 201);
+    const fullId = ((await fullSource.json()) as { id: string }).id;
+    await db.task.update({
+      where: { id: lockedId },
+      data: { position: 2147483000 },
+    });
+    assert.equal(
+      (
+        await request(
+          `${tasksPath}/${fullId}/recurrence`,
+          owner.token,
+          {
+            version: await taskVersion(fullId),
+            unit: "DAILY",
+            interval: 1,
+            timezone: "Asia/Ho_Chi_Minh",
+            anchorDate: today,
+            endDate: today,
+          },
+          "PUT",
+        )
+      ).status,
+      200,
+    );
+    await service.processDue();
+    const fullRule = await db.taskRecurrence.findUniqueOrThrow({
+      where: { sourceTaskId: fullId },
+      include: { occurrences: true },
+    });
+    assert.ok(fullRule.pausedAt);
+    assert.equal(fullRule.lastError, "Ordering capacity reached");
+    assert.equal(fullRule.occurrences.length, 0);
+
+    // Ended rules (nextDate past endDate) must not fill the 100-candidate batch
+    // and starve active rules ordered after them.
+    const todo = await db.projectTaskStatus.findFirstOrThrow({
+      where: { projectId: project.id, category: "TODO", isDefault: true },
+    });
+    const endedIds = Array.from({ length: 100 }, () => randomUUID());
+    await db.task.createMany({
+      data: endedIds.map((id) => ({
+        id,
+        workspaceId: wid,
+        projectId: project.id,
+        title: "Ended series",
+        workflowStatusId: todo.id,
+      })),
+    });
+    await db.taskRecurrence.createMany({
+      data: endedIds.map((sourceTaskId) => ({
+        sourceTaskId,
+        unit: "DAILY",
+        timezone: "UTC",
+        anchorDate: new Date("2000-01-01"),
+        nextDate: new Date("2000-01-02"),
+        endDate: new Date("2000-01-01"),
+      })),
+    });
+    await db.task.update({
+      where: { id: lockedId },
+      data: { position: 1024 },
+    });
+    const activeSource = await request(tasksPath, owner.token, {
+      title: "Recurring after ended series",
+      dueAt: `${today}T23:59:59.999+07:00`,
+    });
+    assert.equal(activeSource.status, 201);
+    const activeId = ((await activeSource.json()) as { id: string }).id;
+    assert.equal(
+      (
+        await request(
+          `${tasksPath}/${activeId}/recurrence`,
+          owner.token,
+          {
+            version: await taskVersion(activeId),
+            unit: "DAILY",
+            interval: 1,
+            timezone: "Asia/Ho_Chi_Minh",
+            anchorDate: today,
+            endDate: today,
+          },
+          "PUT",
+        )
+      ).status,
+      200,
+    );
+    await service.processDue();
+    assert.equal(
+      await db.taskOccurrence.count({
+        where: { recurrence: { sourceTaskId: activeId } },
+      }),
+      1,
+      "ended rules must not starve an active rule",
+    );
+
+    // Resuming after a pause skips missed dates; only today's occurrence is generated.
+    const resumedSource = await request(tasksPath, owner.token, {
+      title: "Recurring resumed",
+      dueAt: `${today}T23:59:59.999+07:00`,
+    });
+    assert.equal(resumedSource.status, 201);
+    const resumedId = ((await resumedSource.json()) as { id: string }).id;
+    const tenDaysAgo = new Date(Date.parse(today) - 10 * 86400000);
+    await db.taskRecurrence.create({
+      data: {
+        sourceTaskId: resumedId,
+        unit: "DAILY",
+        timezone: "Asia/Ho_Chi_Minh",
+        anchorDate: tenDaysAgo,
+        nextDate: tenDaysAgo,
+        pausedAt: new Date(),
+      },
+    });
+    assert.equal(
+      (
+        await request(
+          `${tasksPath}/${resumedId}/recurrence/resume`,
+          owner.token,
+          {},
+        )
+      ).status,
+      201,
+    );
+    await service.processDue();
+    const resumed = await db.taskOccurrence.findMany({
+      where: { recurrence: { sourceTaskId: resumedId } },
+    });
+    assert.deepEqual(
+      resumed.map((o) => o.date.toISOString().slice(0, 10)),
+      [today],
+      "resume must not generate missed occurrences",
+    );
+
+    // Resuming a rule that is not paused keeps its downtime backlog.
+    service.onModuleDestroy(); // stop the timer so only this test moves nextDate
+    const activeBacklog = await request(tasksPath, owner.token, {
+      title: "Recurring active backlog",
+      dueAt: `${today}T23:59:59.999+07:00`,
+    });
+    assert.equal(activeBacklog.status, 201);
+    const backlogId = ((await activeBacklog.json()) as { id: string }).id;
+    const threeDaysAgo = new Date(Date.parse(today) - 3 * 86400000);
+    await db.taskRecurrence.create({
+      data: {
+        sourceTaskId: backlogId,
+        unit: "DAILY",
+        timezone: "Asia/Ho_Chi_Minh",
+        anchorDate: threeDaysAgo,
+        nextDate: threeDaysAgo,
+      },
+    });
+    assert.equal(
+      (
+        await request(
+          `${tasksPath}/${backlogId}/recurrence/resume`,
+          owner.token,
+          {},
+        )
+      ).status,
+      201,
+    );
+    assert.equal(
+      (
+        await db.taskRecurrence.findUniqueOrThrow({
+          where: { sourceTaskId: backlogId },
+        })
+      ).nextDate.getTime(),
+      threeDaysAgo.getTime(),
+      "resuming an active rule must not skip its backlog",
     );
   } finally {
     for (const workspaceId of workspaces)

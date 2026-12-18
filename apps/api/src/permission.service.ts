@@ -54,6 +54,20 @@ export class PermissionService {
     )
       throw new ForbiddenException("Owner approval required");
   }
+  /** Permanent deletion: the original creator, and only while they still manage the project. */
+  canPurge(
+    membership: { userId: string; role: WorkspaceRole },
+    project: { ownerId: string },
+    creatorId: string | null | undefined,
+  ) {
+    return (
+      creatorId === membership.userId &&
+      membership.role !== "VIEWER" &&
+      (membership.role === "OWNER" ||
+        membership.role === "MANAGER" ||
+        project.ownerId === membership.userId)
+    );
+  }
   async clearTaskAssignments(
     tx: Transaction,
     workspaceId: string,

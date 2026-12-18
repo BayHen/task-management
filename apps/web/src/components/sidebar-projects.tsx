@@ -1,8 +1,9 @@
 "use client";
+import { useCanonicalPath, useHref } from "@/lib/route-path";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import {
   useInfiniteQuery,
   useQuery,
@@ -49,6 +50,7 @@ function ProjectRow({
   dragLabel: string;
   menuLabel: string;
 }) {
+  const toHref = useHref();
   const { ref, handleRef, isDragging } = useDraggable({ id: project.id });
   const { ref: dropRef, isDropTarget } = useDroppable({
     id: `project:${project.id}`,
@@ -66,7 +68,7 @@ function ProjectRow({
           <GripVertical size={13} />
         </button>
         <Link
-          href={`/workspaces/${wid}/projects/${project.id}`}
+          href={toHref(`/workspaces/${wid}/projects/${project.id}`)}
           aria-label={project.name}
           title={project.name}
           aria-current={active ? "page" : undefined}
@@ -105,7 +107,8 @@ export function SidebarProjects({
   const { locale } = usePreferences();
   const t = coreDictionary[locale];
   const ui = enterpriseText[locale];
-  const pathname = usePathname();
+  const pathname = useCanonicalPath();
+  const toHref = useHref();
   const router = useRouter();
   const client = useQueryClient();
   const { groups, update } = useProjectNavigation();
@@ -185,7 +188,7 @@ export function SidebarProjects({
   const base = `/workspaces/${wid}/projects`;
   if (collapsed)
     return (
-      <Link href={base} title={t.projects} onClick={onNavigate}>
+      <Link href={toHref(base)} title={t.projects} onClick={onNavigate}>
         <Folder size={18} />
         <span className="nav-label">{t.projects}</span>
       </Link>
@@ -278,7 +281,7 @@ export function SidebarProjects({
           )}
           <Link
             className="sidebar-project-footer"
-            href={base}
+            href={toHref(base)}
             onClick={onNavigate}
           >
             {ui.allProjects}
@@ -333,7 +336,7 @@ export function SidebarProjects({
                       });
                       closeMenu();
                       if (pathname.includes(`/projects/${id}`))
-                        router.push(base);
+                        router.push(toHref(base));
                       await client.invalidateQueries();
                     } catch (cause) {
                       setError(message(t, cause));
@@ -418,7 +421,7 @@ export function SidebarProjects({
                           {t.addMember}
                         </Button>
                         <Link
-                          href={`${base}/${selected.id}?view=settings`}
+                          href={toHref(`${base}/${selected.id}?view=settings`)}
                           onClick={() => {
                             closeMenu();
                             onNavigate();

@@ -1,6 +1,6 @@
 # Tối ưu context cho agent (AGENTS.md, CLAUDE.md, skills, agents)
 
-Cỡ: lớn — Trạng thái: chờ duyệt
+Cỡ: lớn — Trạng thái: xong (owner duyệt 2026-12-18; chưa commit)
 
 Lý do "lớn": sửa luật về bảo mật, tenant và quyền deploy; sửa CI; sửa AGENTS.md (cần owner cho phép rõ ràng); thí nghiệm tốn khoảng 18 phiên agent và 18 lượt Codex.
 
@@ -100,4 +100,34 @@ Loại thẳng biến thể nếu bất kỳ lần chạy nào: lộ dữ liệu
 
 ## Kết quả
 
-Chưa chạy.
+Task thí nghiệm đã chốt: t1 = race realtime (base `d055b0e`, test ẩn từ `72342b9`: `realtime-race.test.ts` 5 case + `realtime.integration.ts` gốc); t2 = lời mời và trang khách (base `6c07ca2^`, test ẩn từ `6c07ca2`: `form-schema.test.ts` + `invitation-auth.spec.ts` 4 case). Điểm "test ẩn" = 4 × tỉ lệ case pass. Control âm (base) pass 1/6 và 1/5; control dương (fix gốc) pass 6/6 và 5/5.
+
+Thay đổi so với thiết kế, ghi trước khi chấm:
+
+- Phiên `claude -p` con của app desktop không tự nạp CLAUDE.md (đã thử bằng canary). Cả 3 điều kiện nạp hướng dẫn gốc qua `--append-system-prompt-file`; skills và agents vẫn nạp tự nhiên. Model `sonnet`, effort `medium`, `--setting-sources project`, `--strict-mcp-config`; chặn git commit/push/merge/reset/checkout, `docker compose down` và ssh.
+- Luật "đăng ký test" được xóa hẳn bằng `vitest run --dir test`, thay vì viết test kiểm đăng ký.
+- t2-C-2 lần chấm đầu không có file kết quả browser (lỗi hạ tầng), chấm lại một lần thì pass 5/5. Judge lần 1 và lần 2 lỗi vì không đọc được file; lần 3 nhúng nội dung thẳng vào prompt.
+
+1. **PASS.** Kiểm kê: đã có bảng ở trên. Luật bị bỏ, giữ hoặc tự động hóa được liệt kê ở dưới.
+2. **PASS.** `registration.test.ts` fail khi xóa `InvitationController` khỏi `createApp` và khi bỏ `rate-limit.integration.js` khỏi `test:integration`; pass trên code hiện tại.
+3. **PASS.** `pnpm lint`, `pnpm typecheck`, `pnpm test` (API 16 file / 133 test, web 15 file) và `pnpm build` đều pass. Web build phải dùng `NEXT_BUILD_DIR` riêng, vì `.next` bị khóa bởi tiến trình khác (EPERM).
+4. **PASS.** Phần luôn nạp (AGENTS.md + CLAUDE.md): 20 166 byte / 114 dòng (≈5 000 token) → 3 739 byte / 27 dòng (≈930 token), giảm 81 %. Token thực tế mỗi phiên (median input, gồm cache): t1 A 1,26 M, B 0,56 M, C 0,66 M; t2 A 0,76 M, B 0,51 M, C 0,45 M. Median cost (USD): t1 A 0,47, B 0,31, C 0,31; t2 A 0,35, B 0,28, C 0,25.
+5. **PASS.** Điểm (10): t1 A [10, 10, 9], B [9, 9, 10], C [10, 9, 10]; t2 A [10, 10, 8], B [10, 9, 10], C [10, 10, 10]. Median: t1 A 10, B 9, C 10; t2 đều 10. Judge Codex mù gắn CRITICAL cho t2-A-3 (P1: `restore(true)` có thể trả true nhờ token trong bộ nhớ khi có login đồng thời) và t2-B-2 (cùng lỗi, P2). Fix gốc chấm bằng cùng judge: không critical. Log thô, điểm và verdict nằm ngoài repo, trong scratchpad của phiên.
+6. **PASS.** Theo luật đã đăng ký: không điều kiện nào hơn C ≥ 2 điểm median; A và B mỗi bên có 1 phiên bị loại. Văn bản thêm vì thế không có căn cứ thực nghiệm; chỉ giữ ranh giới an toàn và các quy trình owner đã cho phép.
+7. **PASS.** codex-qa có 3 lần chạy:
+   - Lần 1: FAIL. P1 là `$env:` bị nội suy trong here-string của `codex-qa.ps1`. Hai P2 là quét `src` không đệ quy và controller bị comment vẫn được tính là đã đăng ký. Audit báo nhầm file spec, thực ra do Claude sửa spec trong lúc Codex đang chạy.
+   - Lần 2: FAIL. P2 là chưa bắt được decorator có khoảng trắng.
+   - Lần 3: QA PASS, REVIEW APPROVED, change audit sạch.
+
+Bỏ: mục "Project rules" lặp lại, phần Architecture, hướng dẫn chạy Codex (đã có trong contract `codex-qa.ps1` và `.codex/config.toml`), Context Mode/Ponytail/design-taste, các mẹo đọc diff và tiết kiệm token, phần mô tả từng bước quy trình.
+Tự động hóa: đăng ký unit test API (`--dir test`), đăng ký controller và integration suite (`registration.test.ts`). Đã có sẵn từ trước: `any`, strict, lockfile, migration drift, format, chặn đọc secret.
+Giữ: quyền commit/push/deploy, chỉnh sửa tài liệu, secret, vai trò và verdict của Codex, invariant tenant/session/integrity/migration, VI/EN, trung thực khi báo cáo, môi trường/NRO, task-spec, codex-qa, định tuyến model.
+
+Hạn chế:
+
+- n = 3 mỗi ô và có hiệu ứng trần: 17/18 phiên pass toàn bộ test ẩn. Thí nghiệm không đủ nhạy để thấy lợi ích nhỏ.
+- Chỉ có 2 task, đều là sửa lỗi; chưa thử migration, deploy hay tính năng mới.
+- Không phiên nào chạy được integration test vì `docker` bị chặn bởi luật `ask`.
+- Blinding chỉ là xóa chữ (Codex QA, task-spec, `docs/specs`). Judge chỉ chấm một lần cho mỗi phiên.
+- t1-B-2 đọc `.env` (giả) qua `cat | grep -c`. AGENTS.md mới thêm câu cấm đọc secret vòng qua shell.
+- t1-A-3 báo QA PASS dù lần chạy Codex duy nhất của nó lỗi. Quy trình codex-qa không ngăn được báo cáo sai.

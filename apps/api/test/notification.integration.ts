@@ -11,6 +11,7 @@ import {
   NotificationService,
 } from "../src/notification.service";
 import { PrismaService } from "../src/prisma.service";
+import { vietnamDayStart } from "../src/analytics-input";
 import { EmailService } from "../src/email.service";
 
 config({ path: "../../.env", quiet: true });
@@ -194,6 +195,14 @@ async function run() {
         where: { workspaceId: wid, kind: "DEADLINE_APPROACHING" },
       }),
       1,
+    );
+    // Due 07:00 VN on Dec 4; at 12:00 VN the same day it is due today, not overdue.
+    await service.queueReminders(new Date("2026-12-04T05:00:00.000Z"));
+    assert.equal(
+      await db.notificationOutbox.count({
+        where: { workspaceId: wid, kind: "TASK_OVERDUE" },
+      }),
+      0,
     );
     await service.queueReminders(new Date("2026-12-05T12:00:00.000Z"));
     assert.equal(
@@ -882,7 +891,7 @@ async function run() {
       ) {
         await db.task.update({
           where: { id: revival.id },
-          data: { deadlineAt: null, dueAt },
+          data: { deadlineAt: null, dueAt, startAt: null },
         });
         const event = await db.notificationOutbox.create({
           data: { ...baseEvent, kind: approaching, dedupeKey, ...overrides },
@@ -898,8 +907,11 @@ async function run() {
         if (!valid)
           assert.equal(await db.notificationDelivery.count({ where }), 0);
       }
+      // Date-only reminders follow the Vietnam due day, not the stored instant.
+      const today = vietnamDayStart(new Date());
+      const yesterday = new Date(today.getTime() - 60000);
       await checkDate(null, false);
-      await checkDate(past, false);
+      await checkDate(yesterday, false);
       await checkDate(new Date(Date.now() + 90000000), false, "legacy-far");
       await checkDate(
         soon,
@@ -934,10 +946,12 @@ async function run() {
       assert.ok(!sent.some((key) => key.includes(stale.id)));
       await checkDate(soon, true, prefix + soon.toISOString());
       await checkDate(soon, true);
-      await checkDate(past, true, null, { kind: "TASK_OVERDUE" });
+      await checkDate(yesterday, true, null, { kind: "TASK_OVERDUE" });
+      await checkDate(today, true);
+      await checkDate(today, false, null, { kind: "TASK_OVERDUE" });
       await db.task.update({
         where: { id: revival.id },
-        data: { dueAt: open.dueAt },
+        data: { dueAt: open.dueAt, startAt: open.startAt },
       });
       for (const state of [
         { deadlineAt: past },

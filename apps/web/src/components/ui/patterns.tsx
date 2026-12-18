@@ -1,3 +1,4 @@
+import { useHref } from "@/lib/route-path";
 import { type ReactNode } from "react";
 import { AvatarImage } from "../profile-avatar";
 import Link from "next/link";
@@ -48,6 +49,7 @@ export function AvatarGroup({
   users?: { id: string; name: string }[];
   workspaceId?: string;
 }) {
+  const toHref = useHref();
   return (
     <div className="ui-avatar-group">
       {names.slice(0, 4).map((name, index) => {
@@ -63,7 +65,9 @@ export function AvatarGroup({
         return users?.[index] && workspaceId ? (
           <Link
             key={users[index].id}
-            href={`/workspaces/${workspaceId}/members/${users[index].id}`}
+            href={toHref(
+              `/workspaces/${workspaceId}/members/${users[index].id}`,
+            )}
             aria-label={name}
           >
             {avatar}

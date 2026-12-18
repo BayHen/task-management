@@ -34,6 +34,13 @@ export class ProjectController {
   ) {
     return this.service.create(w, r.user.id, b);
   }
+  // Declared before ":pid" so "slugs" is not parsed as a project id.
+  @Get("slugs") slugs(
+    @Req() r: AuthRequest,
+    @Param("wid", new ParseUUIDPipe()) w: string,
+  ) {
+    return this.service.slugs(w, r.user.id);
+  }
   @Get(":pid") get(
     @Req() r: AuthRequest,
     @Param("wid", new ParseUUIDPipe()) w: string,
