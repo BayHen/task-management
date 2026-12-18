@@ -156,10 +156,10 @@ async function run() {
       where: { workspaceId: wid, recipientId: recipient.id },
     });
     await Promise.all([service.deliver(), service.deliver()]);
-    assert.equal(
-      (await service.list(wid, recipient.id, { unread: "true" })).unreadCount,
-      1,
-    );
+    const unread = await service.list(wid, recipient.id, { unread: "true" });
+    assert.equal(unread.unreadCount, 1);
+    assert.equal("outboxId" in unread.items[0]!, false);
+    assert.ok(unread.items[0]!.actor);
     assert.equal(
       (await request(`/workspaces/${wid}/notifications`, outsider.token))
         .status,

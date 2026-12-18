@@ -83,8 +83,8 @@ export class WorkspaceService {
   members(workspaceId: string, userId: string) {
     return this.db.$transaction(
       async (tx) => {
-        await this.policy.workspace(tx, workspaceId, userId);
-        return tx.membership.findMany({
+        const viewer = await this.policy.workspace(tx, workspaceId, userId);
+        const members = await tx.membership.findMany({
           where: { workspaceId },
           select: {
             userId: true,
@@ -93,6 +93,10 @@ export class WorkspaceService {
           },
           orderBy: { userId: "asc" },
         });
+        return members.map((member) => ({
+          ...member,
+          user: this.policy.visibleContact(viewer, member.user),
+        }));
       },
       { maxWait: 10000, timeout: 15000 },
     );

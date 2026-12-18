@@ -1,12 +1,13 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
 } from "@nestjs/common";
 import { z } from "zod";
-import { input } from "./domain-input";
+import { input, version } from "./domain-input";
 import { PermissionService } from "./permission.service";
 import { PrismaService } from "./prisma.service";
 import { queueDeadlineNotice, queueNotification } from "./notification.service";
@@ -18,6 +19,7 @@ import {
 
 const rule = z
   .object({
+    version,
     unit: z.enum(["DAILY", "WEEKLY", "MONTHLY"]),
     interval: z.number().int().min(1).max(365),
     timezone: z.enum(["Asia/Ho_Chi_Minh", "UTC"]),
@@ -109,10 +111,13 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
       where: { id: tid, workspaceId: wid, projectId: pid, deletedAt: null },
     });
     if (!task) throw new NotFoundException();
+    // Read after the task: a save in between yields an old version, so the
+    // client gets a conflict instead of overwriting a schedule it never saw.
     const recurrence = await this.db.taskRecurrence.findUnique({
       where: { sourceTaskId: tid },
     });
     return {
+      version: task.version,
       item: recurrence
         ? {
             ...recurrence,
@@ -139,6 +144,12 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
         where: { id: tid, workspaceId: wid, projectId: pid, deletedAt: null },
       });
       if (!task) throw new NotFoundException();
+      if (task.version !== data.version)
+        throw new ConflictException("Version conflict");
+      await tx.task.update({
+        where: { id: tid, workspaceId: wid, projectId: pid },
+        data: { version: { increment: 1 } },
+      });
       const saved = await tx.taskRecurrence.upsert({
         where: { sourceTaskId: tid },
         create: {
@@ -193,6 +204,11 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
         where: { sourceTaskId: tid },
       });
       if (!recurrence) throw new NotFoundException();
+      // A schedule form opened before this change must not silently undo it.
+      await tx.task.update({
+        where: { id: tid, workspaceId: wid, projectId: pid },
+        data: { version: { increment: 1 } },
+      });
       const saved = await tx.taskRecurrence.update({
         where: { id: recurrence.id },
         data: { pausedAt: paused ? new Date() : null, lastError: null },

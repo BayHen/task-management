@@ -213,8 +213,12 @@ export class TaskService {
   }
   private dto(task: TaskRecord) {
     const now = new Date();
+    // Reminder bookkeeping is server-only state.
+    const { deadlineNotice, deadlineRevision, ...visible } = task;
+    void deadlineNotice;
+    void deadlineRevision;
     return {
-      ...task,
+      ...visible,
       hiddenFromKanban: hiddenFromKanban(task),
       commentCount: task._count.comments,
       attachmentCount: task._count.attachments,
@@ -885,7 +889,8 @@ export class TaskService {
         deletedAt: null,
       },
     });
-    if (!anchor) throw new BadRequestException("Invalid ordering anchor");
+    // The anchor may have been moved or deleted since the client loaded the list.
+    if (!anchor) throw new ConflictException("Ordering anchor changed");
     // Reorder under the project lock; rebalance only when the local gap is exhausted.
     const neighbor = await tx.task.findFirst({
       where: {

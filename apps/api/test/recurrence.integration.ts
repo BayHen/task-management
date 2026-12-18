@@ -37,6 +37,9 @@ async function run() {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   }
+  async function taskVersion(id: string) {
+    return (await db.task.findUniqueOrThrow({ where: { id } })).version;
+  }
   async function register() {
     const email = `${randomUUID()}@example.test`;
     const response = await request("/auth/register", "", {
@@ -78,20 +81,35 @@ async function run() {
     assert.equal((await request(path, outsider.token)).status, 404);
     const empty = await request(path, owner.token);
     assert.equal(empty.status, 200);
-    assert.deepEqual(await empty.json(), { item: null });
-    const saved = await request(
-      path,
-      owner.token,
-      {
-        unit: "DAILY",
-        interval: 1,
-        timezone: "Asia/Ho_Chi_Minh",
-        anchorDate: "2026-12-01",
-        endDate: "2026-12-03",
-      },
-      "PUT",
+    assert.deepEqual(await empty.json(), {
+      version: await taskVersion(task.id),
+      item: null,
+    });
+    const schedule = {
+      version: await taskVersion(task.id),
+      unit: "DAILY",
+      interval: 1,
+      timezone: "Asia/Ho_Chi_Minh",
+      anchorDate: "2026-12-01",
+      endDate: "2026-12-03",
+    };
+    const { version: _version, ...unversioned } = schedule;
+    void _version;
+    assert.equal(
+      (await request(path, owner.token, unversioned, "PUT")).status,
+      400,
     );
-    assert.equal(saved.status, 200);
+    const race = await Promise.all([
+      request(path, owner.token, schedule, "PUT"),
+      request(path, owner.token, schedule, "PUT"),
+    ]);
+    assert.deepEqual(race.map((r) => r.status).sort(), [200, 409]);
+    const current = (await (await request(path, owner.token)).json()) as {
+      version: number;
+      item: { unit: string } | null;
+    };
+    assert.equal(current.version, schedule.version + 1);
+    assert.equal(current.item?.unit, "DAILY");
     await Promise.all([
       service.processDue(new Date("2026-12-03T12:00:00Z")),
       secondWorker.processDue(new Date("2026-12-03T12:00:00Z")),
@@ -130,7 +148,20 @@ async function run() {
       await db.taskOccurrence.count({ where: { recurrenceId: rule.id } }),
       3,
     );
+    const beforePause = await taskVersion(task.id);
     assert.equal((await request(path + "/pause", owner.token, {})).status, 201);
+    // A form opened before the pause must not silently resume the schedule.
+    assert.equal(
+      (
+        await request(
+          path,
+          owner.token,
+          { ...schedule, version: beforePause },
+          "PUT",
+        )
+      ).status,
+      409,
+    );
     assert.ok(
       (await db.taskRecurrence.findUniqueOrThrow({ where: { id: rule.id } }))
         .pausedAt,
@@ -168,6 +199,7 @@ async function run() {
         `${tasksPath}/${source.id}/recurrence`,
         owner.token,
         {
+          version: source.version,
           unit: "DAILY",
           interval: 1,
           timezone,
@@ -248,6 +280,7 @@ async function run() {
       `${tasksPath}/${template.id}/recurrence`,
       owner.token,
       {
+        version: await taskVersion(template.id),
         unit: "DAILY",
         interval: 1,
         timezone: "Asia/Ho_Chi_Minh",
@@ -271,6 +304,7 @@ async function run() {
       `${tasksPath}/${template.id}/recurrence`,
       owner.token,
       {
+        version: await taskVersion(template.id),
         unit: "DAILY",
         interval: 1,
         timezone: "UTC",

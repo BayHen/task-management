@@ -12,7 +12,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, ArrowUp, ArrowDown, ListTodo, Pencil } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import { currentRows, newerTask, taskChanged } from "@/lib/edit-conflict";
 import { invalidateTaskMove } from "@/lib/query-invalidation";
 import { Avatar, PriorityIndicator, StatusBadge } from "./ui/patterns";
 import { CoreText, message } from "@/lib/core-dictionary";
@@ -349,6 +350,8 @@ function TaskList({
   const { locale } = usePreferences();
   const [titleEdit, setTitleEdit] = useState<{
     id: string;
+    key: string;
+    task: TaskSummary;
     version: number;
     title: string;
   } | null>(null);
@@ -627,7 +630,10 @@ function TaskList({
     });
   }
 
-  const [bulkOpen, setBulkOpen] = useState(false);
+  // The rows chosen when the dialog opened; a refresh must not shrink them.
+  const [bulkRows, setBulkRows] = useState<
+    { id: string; version: number }[] | null
+  >(null);
   const [bulkError, setBulkError] = useState("");
   const [replaceAssignees, setReplaceAssignees] = useState(false);
   const selectionKey = base + "?" + params;
@@ -700,7 +706,7 @@ function TaskList({
       selectedRows.some((selected) => selected.id === row.id),
     );
   async function saveBulk(form: HTMLFormElement) {
-    if (!selectedRows.length || busy) return;
+    if (!bulkRows?.length || busy) return;
     const data = new FormData(form);
     const nextPriority = data.get("priority");
     if (!nextPriority && !replaceAssignees) return;
@@ -708,17 +714,38 @@ function TaskList({
     setBulkError("");
     try {
       await api(base + "/bulk", {
-        rows: selectedRows,
+        rows: bulkRows,
         ...(nextPriority ? { priority: nextPriority } : {}),
         ...(replaceAssignees
           ? { assigneeIds: data.getAll("assigneeIds") }
           : {}),
       });
       setSelection({ key: "", rows: [] });
-      setBulkOpen(false);
+      setBulkRows(null);
       await client.invalidateQueries();
     } catch (error) {
-      setBulkError(message(t, error));
+      const rejected =
+        error instanceof ApiError && [403, 404, 409].includes(error.status);
+      const latest = rejected
+        ? await currentRows(base, bulkRows)
+        : { rows: bulkRows, changed: [], unavailable: 0 };
+      if (latest.changed.length || latest.unavailable) {
+        setBulkRows(latest.rows);
+        setSelection({ key: selectionKey, rows: latest.rows });
+        setBulkError(
+          [
+            latest.changed.length &&
+              t.bulkChanged.replace("{titles}", () =>
+                latest.changed.join(", "),
+              ),
+            latest.unavailable &&
+              t.bulkUnavailable.replace("{n}", String(latest.unavailable)),
+            latest.rows.length && t.draftKept,
+          ]
+            .filter(Boolean)
+            .join(" "),
+        );
+      } else setBulkError(message(t, error));
       await tasks.refetch();
     } finally {
       setBusy(false);
@@ -742,7 +769,16 @@ function TaskList({
       setTitleEdit(null);
       await client.invalidateQueries();
     } catch (e) {
-      setError(message(t, e));
+      const fresh = await newerTask(
+        e,
+        base + "/" + titleEdit.id,
+        titleEdit.version,
+      );
+      if (fresh)
+        setTitleEdit({ ...titleEdit, task: fresh, version: fresh.version });
+      setError(
+        fresh ? `${taskChanged(t, fresh)} ${t.draftKept}` : message(t, e),
+      );
       await tasks.refetch();
     } finally {
       setBusy(false);
@@ -750,6 +786,8 @@ function TaskList({
   }
   const [cellEdit, setCellEdit] = useState<{
     id: string;
+    key: string;
+    task: TaskSummary;
     field: string;
     version: number;
   } | null>(null);
@@ -782,7 +820,13 @@ function TaskList({
           ) {
             event.preventDefault();
             setError("");
-            setCellEdit({ id: task.id, field, version: task.version });
+            setCellEdit({
+              id: task.id,
+              key: selectionKey,
+              task,
+              field,
+              version: task.version,
+            });
           }
         }}
       >
@@ -837,7 +881,22 @@ function TaskList({
                 setCellEdit(null);
                 await client.invalidateQueries();
               } catch (error) {
-                setError(message(t, error));
+                const fresh = await newerTask(
+                  error,
+                  base + "/" + task.id,
+                  cellEdit.version,
+                );
+                if (fresh)
+                  setCellEdit({
+                    ...cellEdit,
+                    task: fresh,
+                    version: fresh.version,
+                  });
+                setError(
+                  fresh
+                    ? `${taskChanged(t, fresh)} ${t.draftKept}`
+                    : message(t, error),
+                );
                 await tasks.refetch();
               } finally {
                 setBusy(false);
@@ -895,7 +954,13 @@ function TaskList({
             aria-label={`${t.edit}: ${label} · ${task.title}`}
             onClick={() => {
               setError("");
-              setCellEdit({ id: task.id, field, version: task.version });
+              setCellEdit({
+                id: task.id,
+                key: selectionKey,
+                task,
+                field,
+                version: task.version,
+              });
             }}
           >
             {display}
@@ -1010,7 +1075,8 @@ function TaskList({
       );
     } catch (error) {
       setBoardPreview(null);
-      setError(message(t, error));
+      const fresh = await newerTask(error, base + "/" + task.id, task.version);
+      setError(fresh ? taskChanged(t, fresh) : message(t, error));
       await client.invalidateQueries({ queryKey: ["tasks", wid, project.id] });
     } finally {
       setBoardPreview(null);
@@ -1040,7 +1106,9 @@ function TaskList({
       });
       await client.invalidateQueries({ queryKey: ["tasks", wid, project?.id] });
     } catch (e) {
-      setError(message(t, e));
+      const fresh = await newerTask(e, base + "/" + task.id, task.version);
+      setError(fresh ? taskChanged(t, fresh) : message(t, e));
+      await tasks.refetch();
     } finally {
       setBusy(false);
     }
@@ -1057,12 +1125,21 @@ function TaskList({
           .name ?? value)
       : text(t, value);
   }
+  // A row being edited stays listed when a refresh moves it out of this page,
+  // so the typed value is not lost.
+  const items = tasks.data?.items ?? [];
+  const editedRows = [titleEdit, cellEdit].flatMap((edit) =>
+    edit?.key === selectionKey && !items.some((task) => task.id === edit.id)
+      ? [edit.task]
+      : [],
+  );
   const displayedItems =
     !project && groupBy !== "none"
-      ? [...(tasks.data?.items ?? [])].sort((a, b) =>
-          groupValue(a).localeCompare(groupValue(b)),
-        )
-      : (tasks.data?.items ?? []);
+      ? [...items].sort((a, b) => groupValue(a).localeCompare(groupValue(b)))
+      : [
+          ...new Map(editedRows.map((task) => [task.id, task])).values(),
+          ...items,
+        ];
   return (
     <section className="core-section task-section">
       {!project && personalViews && (
@@ -1531,7 +1608,7 @@ function TaskList({
               onClick={() => {
                 setBulkError("");
                 setReplaceAssignees(false);
-                setBulkOpen(true);
+                setBulkRows(selectedRows);
               }}
             >
               {t.bulkEdit} ({selectedRows.length})
@@ -1605,12 +1682,12 @@ function TaskList({
           />
         </CoreDialog>
       )}
-      {bulkOpen && project && (
+      {bulkRows && project && (
         <CoreDialog
           title={t.bulkEdit}
           t={t}
           onClose={() => {
-            if (!busy) setBulkOpen(false);
+            if (!busy) setBulkRows(null);
           }}
         >
           <form
@@ -1656,7 +1733,7 @@ function TaskList({
                 />
               )}
             </fieldset>
-            <Button disabled={busy || !selectedRows.length}>{t.save}</Button>
+            <Button disabled={busy || !bulkRows.length}>{t.save}</Button>
           </form>
         </CoreDialog>
       )}
@@ -1742,7 +1819,7 @@ function TaskList({
           {message(t, tasks.error)}
           <Button onClick={() => void tasks.refetch()}>{t.retry}</Button>
         </p>
-      ) : !tasks.data.items.length ? (
+      ) : !displayedItems.length ? (
         <div className="core-empty">
           <ListTodo size={30} />
           <h2>{t.empty}</h2>
@@ -1901,6 +1978,8 @@ function TaskList({
                             setError("");
                             setTitleEdit({
                               id: task.id,
+                              key: selectionKey,
+                              task,
                               title: task.title,
                               version: task.version,
                             });
@@ -1988,6 +2067,8 @@ function TaskList({
                                   setError("");
                                   setTitleEdit({
                                     id: task.id,
+                                    key: selectionKey,
+                                    task,
                                     title: task.title,
                                     version: task.version,
                                   });
@@ -2332,9 +2413,16 @@ function TaskContent({
   const [editing, setEditing] = useState<Task | null>(null);
   const [assigning, setAssigning] = useState<Task | null>(null);
   const [moving, setMoving] = useState<Task | null>(null);
+  // Set by the first edit of the properties form; the form keeps showing this
+  // snapshot so a refresh cannot discard typed values.
+  const [draft, setDraft] = useState<{ task: Task; version: number } | null>(
+    null,
+  );
   const [confirm, setConfirm] = useState<{
     text: string;
-    run: () => Promise<boolean>;
+    path: string;
+    method?: "DELETE";
+    version: number;
   } | null>(null);
   const [destinationSearch, setDestinationSearch] = useState("");
   const [destinationPage, setDestinationPage] = useState(1);
@@ -2346,7 +2434,14 @@ function TaskContent({
       ),
     enabled: !!moving,
   });
-  async function run(path: string, body: unknown, method?: "PATCH" | "DELETE") {
+  async function run(
+    path: string,
+    body: Record<string, unknown> & { version: number },
+    method: "PATCH" | "DELETE" | undefined,
+    // Lets the open form retry against the version the user was just told about.
+    adopt: (version: number) => void,
+    hint: string = t.draftKept,
+  ) {
     setBusy(true);
     setError("");
     setNotice(false);
@@ -2364,7 +2459,14 @@ function TaskContent({
       setConfirm(null);
       return true;
     } catch (e) {
-      setError(message(t, e));
+      const fresh = await newerTask(e, base, body.version);
+      if (fresh) {
+        adopt(fresh.version);
+        client.setQueryData(["task", wid, projectId, taskId], fresh);
+      }
+      setError(
+        fresh ? `${taskChanged(t, fresh)} ${hint}`.trim() : message(t, e),
+      );
       return false;
     } finally {
       setBusy(false);
@@ -2445,6 +2547,7 @@ function TaskContent({
                       description: fields.get("description"),
                     },
                     "PATCH",
+                    (version) => setEditing({ ...editing, version }),
                   ).then((saved) => {
                     if (saved) setEditing(null);
                   });
@@ -2641,14 +2744,17 @@ function TaskContent({
           {item.canEdit && (
             <form
               className="core-form task-properties-form"
-              key={item.version}
+              key={draft?.task.version ?? item.version}
+              onChange={() => {
+                if (!draft) setDraft({ task: item, version: item.version });
+              }}
               onSubmit={(event) => {
                 event.preventDefault();
                 const fields = taskBody(event.currentTarget, calendarDates);
                 void run(
                   base,
                   {
-                    version: item.version,
+                    version: draft?.version ?? item.version,
                     priority: fields.priority,
                     estimatedMinutes: fields.estimatedMinutes,
                     completionTime: fields.completionTime,
@@ -2656,17 +2762,40 @@ function TaskContent({
                     dueAt: fields.dueAt,
                   },
                   "PATCH",
-                );
+                  (version) => setDraft({ task: draft?.task ?? item, version }),
+                ).then((saved) => {
+                  if (saved) setDraft(null);
+                });
               }}
             >
+              {draft && draft.version !== item.version && (
+                <p role="status">
+                  {taskChanged(t, item)} {t.draftKept}
+                </p>
+              )}
               <fieldset disabled={busy}>
                 <TaskPropertiesFields
-                  task={item}
+                  task={draft?.task ?? item}
                   t={t}
                   calendarDates={calendarDates}
                 />
               </fieldset>
-              <Button disabled={busy}>{busy ? t.loading : t.save}</Button>
+              <div className="core-actions">
+                <Button disabled={busy}>{busy ? t.loading : t.save}</Button>
+                {draft && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      setError("");
+                      setDraft(null);
+                    }}
+                  >
+                    {t.cancel}
+                  </Button>
+                )}
+              </div>
             </form>
           )}
           <div className="task-access">
@@ -2703,12 +2832,15 @@ function TaskContent({
                 <Button
                   variant="outline"
                   disabled={busy}
-                  onClick={() =>
+                  onClick={() => {
+                    setError("");
                     setConfirm({
                       text: t.confirmDeleteTask,
-                      run: () => run(base, { version: item.version }, "DELETE"),
-                    })
-                  }
+                      path: base,
+                      method: "DELETE",
+                      version: item.version,
+                    });
+                  }}
                 >
                   {t.deleteTask}
                 </Button>
@@ -2717,13 +2849,14 @@ function TaskContent({
             {item.canManage && item.deletedAt && (
               <Button
                 disabled={busy}
-                onClick={() =>
+                onClick={() => {
+                  setError("");
                   setConfirm({
                     text: t.confirmTaskRestore,
-                    run: () =>
-                      run(base + "/restore", { version: item.version }),
-                  })
-                }
+                    path: base + "/restore",
+                    version: item.version,
+                  });
+                }}
               >
                 {t.restore}
               </Button>
@@ -2742,10 +2875,15 @@ function TaskContent({
             onSubmit={(e) => {
               e.preventDefault();
               const f = new FormData(e.currentTarget);
-              void run(base + "/assignees", {
-                version: assigning.version,
-                assigneeIds: f.getAll("assigneeIds"),
-              });
+              void run(
+                base + "/assignees",
+                {
+                  version: assigning.version,
+                  assigneeIds: f.getAll("assigneeIds"),
+                },
+                undefined,
+                (version) => setAssigning({ ...assigning, version }),
+              );
             }}
           >
             <AssigneeFields
@@ -2788,11 +2926,16 @@ function TaskContent({
               onSubmit={(e) => {
                 e.preventDefault();
                 const f = new FormData(e.currentTarget);
-                void run(base + "/move", {
-                  version: moving.version,
-                  projectId: f.get("projectId"),
-                  clearAssignees: f.has("clearAssignees"),
-                });
+                void run(
+                  base + "/move",
+                  {
+                    version: moving.version,
+                    projectId: f.get("projectId"),
+                    clearAssignees: f.has("clearAssignees"),
+                  },
+                  undefined,
+                  (version) => setMoving({ ...moving, version }),
+                );
               }}
             >
               <p>{t.moveHelp}</p>
@@ -2870,7 +3013,18 @@ function TaskContent({
             >
               {t.cancel}
             </Button>
-            <Button disabled={busy} onClick={() => void confirm.run()}>
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  confirm.path,
+                  { version: confirm.version },
+                  confirm.method,
+                  (version) => setConfirm({ ...confirm, version }),
+                  "",
+                )
+              }
+            >
               {busy ? t.loading : t.confirm}
             </Button>
           </div>

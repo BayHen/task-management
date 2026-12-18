@@ -29,6 +29,18 @@ export class PermissionService {
   manage(role: WorkspaceRole) {
     if (role !== "OWNER" && role !== "MANAGER") throw new ForbiddenException();
   }
+  /** Only workspace managers see the email addresses of other members. */
+  visibleContact(
+    viewer: { userId: string; role: WorkspaceRole },
+    user: { id: string; name: string; email: string },
+  ) {
+    const { email, ...contact } = user;
+    return viewer.role === "OWNER" ||
+      viewer.role === "MANAGER" ||
+      viewer.userId === user.id
+      ? { ...contact, email }
+      : contact;
+  }
   memberChange(
     actor: WorkspaceRole,
     target: WorkspaceRole,

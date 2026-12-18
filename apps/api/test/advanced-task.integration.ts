@@ -414,7 +414,7 @@ async function run() {
           beforeId: foreignTask.id,
         })
       ).status,
-      400,
+      409,
     );
     assert.equal((await get(card.id)).status, "TODO");
     const movedCard = await ok(

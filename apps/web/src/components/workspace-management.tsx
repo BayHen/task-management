@@ -15,7 +15,7 @@ import { Avatar } from "./ui/patterns";
 type Member = {
   userId: string;
   role: string;
-  user: { id: string; name: string; email: string };
+  user: { id: string; name: string; email?: string };
 };
 type Invitation = {
   id: string;
@@ -253,7 +253,7 @@ function SettingsContent({ wid, role, userId, t }: ManagementContext) {
                   />{" "}
                   <strong>{m.user.name}</strong>
                 </Link>
-                <small>{m.user.email}</small>
+                {m.user.email && <small>{m.user.email}</small>}
               </div>
               <span className="core-badge">{t[m.role as "OWNER"]}</span>
               {manage &&

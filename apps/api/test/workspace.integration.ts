@@ -89,6 +89,24 @@ async function run() {
     );
     assert.equal((await req(path, outsider.token)).status, 404);
     assert.equal((await req(path + "/members", outsider.token)).status, 404);
+    for (const [viewerAccount, seesAll] of [
+      [owner, true],
+      [manager, true],
+      [member, false],
+      [viewer, false],
+    ] as const) {
+      const people = (await (
+        await req(path + "/members", viewerAccount.token)
+      ).json()) as { userId: string; user: { name: string; email?: string } }[];
+      assert.equal(people.length, 4);
+      for (const person of people) {
+        assert.ok(person.user.name);
+        assert.equal(
+          "email" in person.user,
+          seesAll || person.userId === viewerAccount.user.id,
+        );
+      }
+    }
     assert.equal(
       (
         await req(
