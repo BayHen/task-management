@@ -7,7 +7,7 @@ import { FormEvent, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, ArrowUpRight, Flag, CalendarDays } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { usePreferences } from "@/lib/store";
 import { CoreText, message } from "@/lib/core-dictionary";
 import {
@@ -409,7 +409,13 @@ function ProjectContent({
     text: string;
     run: () => Promise<boolean>;
   } | null>(null);
-  async function run(path: string, body: unknown, method?: "PATCH" | "DELETE") {
+  async function run(
+    path: string,
+    body: unknown,
+    method?: "PATCH" | "DELETE",
+    // Moves an open form to the current version; returns false when unchanged.
+    adopt?: (current: Project) => boolean,
+  ) {
     setBusy(true);
     setError("");
     setNotice("");
@@ -423,7 +429,15 @@ function ProjectContent({
       setConfirm(null);
       return true;
     } catch (e) {
-      setError(message(t, e));
+      const current =
+        e instanceof ApiError && e.status === 409
+          ? (await project.refetch()).data
+          : undefined;
+      setError(
+        current && adopt?.(current)
+          ? `${t.itemChanged} ${t.draftKept}`
+          : message(t, e),
+      );
       return false;
     } finally {
       setBusy(false);
@@ -454,6 +468,14 @@ function ProjectContent({
         base + `/milestones/${milestone.id}`,
         { ...fields, version: milestone.version },
         "PATCH",
+        ({ milestones }) => {
+          const version = milestones.find(
+            (row) => row.id === milestone.id,
+          )?.version;
+          if (!version || version === milestone.version) return false;
+          setMilestone({ ...milestone, version });
+          return true;
+        },
       );
     else await run(base + "/milestones", fields);
   }
@@ -624,7 +646,9 @@ function ProjectContent({
           <div className="member-row" key={m.userId}>
             <div>
               <strong>{m.membership.user.name}</strong>
-              <small>{m.membership.user.email}</small>
+              {m.membership.user.email && (
+                <small>{m.membership.user.email}</small>
+              )}
             </div>
             <span className="core-badge">
               {m.userId === p.ownerId ? t.owner : label(t, m.membership.role)}
@@ -672,6 +696,10 @@ function ProjectContent({
                 base,
                 { ...projectBody(e.currentTarget), version: editing.version },
                 "PATCH",
+                ({ version }) => {
+                  setEditing({ ...editing, version });
+                  return version !== editing.version;
+                },
               );
             }}
           >
@@ -741,6 +769,11 @@ function ProjectContent({
                   base +
                     (memberForm.transfer ? "/transfer-ownership" : "/members"),
                   { userId: f.get("userId"), version: memberForm.version },
+                  undefined,
+                  ({ version }) => {
+                    setMemberForm({ ...memberForm, version });
+                    return version !== memberForm.version;
+                  },
                 );
               }}
             >

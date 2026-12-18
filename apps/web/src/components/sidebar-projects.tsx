@@ -503,7 +503,8 @@ export function SidebarProjects({
                           )
                           .map((member) => (
                             <option key={member.userId} value={member.userId}>
-                              {member.user.name} · {member.user.email}
+                              {member.user.name}
+                              {member.user.email && ` · ${member.user.email}`}
                             </option>
                           ))}
                       </select>

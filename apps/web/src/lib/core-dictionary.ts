@@ -291,6 +291,14 @@ export const coreDictionary = {
     readOnly: "Read-only",
     versionConflict:
       "This item was changed by someone else. Reload before saving.",
+    itemChanged: "This item has just been updated.",
+    taskChanged:
+      "This task has just been updated. Its current status is “{status}”.",
+    bulkChanged: "Just updated: {titles}.",
+    bulkUnavailable:
+      "{n} selected tasks can no longer be edited and were removed from the selection.",
+    draftKept:
+      "Your input is kept. Save again to overwrite the newer version, or cancel to view it.",
     reload: "Reload",
     taskCount: "Tasks",
     allProjects: "All projects",
@@ -604,6 +612,14 @@ export const coreDictionary = {
     readOnly: "Chỉ đọc",
     versionConflict:
       "Nội dung đã được người khác cập nhật. Tải lại trước khi lưu.",
+    itemChanged: "Nội dung vừa được cập nhật.",
+    taskChanged:
+      "Công việc vừa được cập nhật. Trạng thái hiện tại: “{status}”.",
+    bulkChanged: "Vừa được cập nhật: {titles}.",
+    bulkUnavailable:
+      "{n} công việc đã chọn không còn sửa được và đã bị bỏ khỏi lựa chọn.",
+    draftKept:
+      "Phần bạn nhập vẫn được giữ. Lưu lần nữa để ghi đè bản mới, hoặc hủy để xem bản mới.",
     reload: "Tải lại",
     taskCount: "Công việc",
     allProjects: "Tất cả dự án",

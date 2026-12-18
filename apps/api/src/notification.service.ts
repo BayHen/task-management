@@ -804,9 +804,9 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     });
     const titles = new Map(tasks.map((task) => [task.id, task.title]));
     return {
-      items: items.map((item) => ({
+      items: items.map(({ outboxId, ...item }) => ({
         ...item,
-        actor: people.get(byEvent.get(item.outboxId) ?? "") ?? null,
+        actor: people.get(byEvent.get(outboxId) ?? "") ?? null,
         taskTitle: titles.get(item.taskId ?? "") ?? null,
       })),
       total,

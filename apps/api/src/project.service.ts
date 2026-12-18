@@ -8,7 +8,7 @@ import {
   Inject,
   NotFoundException,
 } from "@nestjs/common";
-import { Prisma } from "@prisma/client";
+import { Membership, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { PrismaService } from "./prisma.service";
 import { AttachmentService } from "./attachment.service";
@@ -66,6 +66,18 @@ export class ProjectService {
   }
   private checkVersion(actual: number, expected: number) {
     if (actual !== expected) throw new ConflictException("Version conflict");
+  }
+  private visibleMembers(
+    viewer: Membership,
+    members: Prisma.ProjectMemberGetPayload<{ select: typeof memberSelect }>[],
+  ) {
+    return members.map((member) => ({
+      ...member,
+      membership: {
+        ...member.membership,
+        user: this.policy.visibleContact(viewer, member.membership.user),
+      },
+    }));
   }
   private async writableMember(tx: Transaction, wid: string, uid: string) {
     const m = await this.policy.workspace(tx, wid, uid);
@@ -176,7 +188,7 @@ export class ProjectService {
         ]);
       return {
         ...project,
-        members,
+        members: this.visibleMembers(membership, members),
         milestones,
         taskCount: total,
         completedCount: completed,
@@ -383,12 +395,13 @@ export class ProjectService {
   }
   members(wid: string, pid: string, uid: string) {
     return this.db.$transaction(async (tx) => {
-      await this.policy.project(tx, wid, pid, uid);
-      return tx.projectMember.findMany({
+      const { membership } = await this.policy.project(tx, wid, pid, uid);
+      const members = await tx.projectMember.findMany({
         where: { projectId: pid, workspaceId: wid },
         select: memberSelect,
         orderBy: { userId: "asc" },
       });
+      return this.visibleMembers(membership, members);
     }, options);
   }
   changeMember(

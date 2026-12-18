@@ -584,6 +584,63 @@ async function run() {
     ]);
     assert.deepEqual(edits.map((r) => r.status).sort(), [200, 409]);
     main = await get(mainPath);
+    const review = await req(mainPath + "/transition", owner.token, {
+      version: main.version,
+      status: "IN_REVIEW",
+    });
+    assert.equal(review.status, 201);
+    main = (await review.json()) as Item;
+    const statusRace = await Promise.all(
+      (
+        [
+          [owner, "IN_PROGRESS"],
+          [member, "BLOCKED"],
+        ] as const
+      ).map(async ([person, status]) => ({
+        status,
+        code: (
+          await req(mainPath + "/transition", person.token, {
+            version: main.version,
+            status,
+          })
+        ).status,
+      })),
+    );
+    assert.deepEqual(statusRace.map((r) => r.code).sort(), [201, 409]);
+    const winner = statusRace.find((r) => r.code === 201)!.status;
+    main = await get(mainPath);
+    assert.equal(main.status, winner);
+    for (const key of ["deadlineNotice", "deadlineRevision"])
+      assert.equal(key in main, false);
+    const raceHistory = await db.auditLog.findMany({
+      where: { entityId: main.id, action: "task.status_changed" },
+    });
+    assert.deepEqual(
+      raceHistory
+        .map((row) => (row.changes as { status: string[] }).status)
+        .filter(([from]) => from === "IN_REVIEW"),
+      [["IN_REVIEW", winner]],
+    );
+    const card = await create("Card beside a moved anchor");
+    const movedAnchor = await create("Moved anchor");
+    assert.equal(
+      (
+        await req(tasks + `/${movedAnchor.id}/transition`, owner.token, {
+          version: movedAnchor.version,
+          status: "BLOCKED",
+        })
+      ).status,
+      201,
+    );
+    assert.equal(
+      (
+        await req(tasks + `/${card.id}/reorder`, owner.token, {
+          version: card.version,
+          beforeId: movedAnchor.id,
+        })
+      ).status,
+      409,
+    );
     const creator = await create("Member-created task", {}, member.token);
     assert.equal(
       (
@@ -809,6 +866,23 @@ async function run() {
     assert.ok(
       movedHistory.items.some((entry) => entry.action === "task.moved"),
     );
+    const movedFrom = async (token: string) =>
+      (
+        (await (await req(newPath + "/activity", token)).json()) as {
+          items: { action: string; changes: { projectId?: unknown } }[];
+        }
+      ).items.find((entry) => entry.action === "task.moved")!.changes.projectId;
+    assert.deepEqual(await movedFrom(owner.token), [source.id, destination.id]);
+    const membershipKey = {
+      projectId: source.id,
+      userId: member.user.id,
+      workspaceId: wid,
+    };
+    const sourceMember = await db.projectMember.delete({
+      where: { projectId_userId_workspaceId: membershipKey },
+    });
+    assert.deepEqual(await movedFrom(member.token), [null, destination.id]);
+    await db.projectMember.create({ data: sourceMember });
     for (const [path, body, method] of [
       [newPath, undefined, "GET"],
       [newPath, { version: main.version, title: "Cross" }, "PATCH"],
