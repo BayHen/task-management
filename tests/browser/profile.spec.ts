@@ -200,6 +200,27 @@ test("profile editing, avatar crop, preferences, security and responsive navigat
         ).status(),
       ).toBe(201);
     }
+    // Membership order must not decide which workspace this scenario checks.
+    await page.route("http://localhost:4100/api/workspaces", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const memberships = (await response.json()) as {
+        workspace: { id: string };
+      }[];
+      memberships.sort(
+        (a, b) =>
+          Number(b.workspace.id === secondWid) -
+          Number(a.workspace.id === secondWid),
+      );
+      await route.fulfill({ response, json: memberships });
+    });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.locator(".workspace-picker select").selectOption(wid);
+    const firstWorkspace = await db.workspace.findUniqueOrThrow({
+      where: { id: wid },
+    });
+    await expect(page).toHaveURL(`/w/${firstWorkspace.slug}/settings`);
+    await expect(page.locator(".workspace-picker select")).toHaveValue(wid);
     await page.goto("/profile/recent");
     await page
       .locator(".account-page .core-toolbar select")
@@ -209,7 +230,6 @@ test("profile editing, avatar crop, preferences, security and responsive navigat
         .locator(".profile-work-list")
         .getByRole("link", { name: "First workspace recent", exact: true }),
     ).toBeVisible();
-    await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator(".workspace-picker select").selectOption(secondWid);
     const secondWorkspace = await db.workspace.findUniqueOrThrow({
       where: { id: secondWid },
