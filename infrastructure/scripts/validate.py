@@ -9,9 +9,13 @@ import re
 from urllib.parse import urlparse, parse_qs
 
 
+class CheckFailed(ValueError):
+    """A validation failure whose message is safe to show to the operator."""
+
+
 def require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise CheckFailed(message)
 
 
 def read_env(path):
@@ -22,7 +26,7 @@ def read_env(path):
             continue
         key, separator, value = line.partition("=")
         require(separator and re.fullmatch(r"[A-Z][A-Z0-9_]*", key), "Invalid dotenv entry")
-        require(key not in values, "Duplicate dotenv entry")
+        require(key not in values, "Duplicate dotenv entry: " + key)
         require(not any(c in value for c in "\r\n$`\"'"), "Use unquoted literal dotenv values")
         values[key] = value
     return values
