@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import Link from "next/link";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -71,6 +72,7 @@ export function ProfileWork({
   user: AccountProfile;
 }) {
   const { locale } = usePreferences();
+  const toHref = useHref();
   const p = profileText[locale];
   const t = coreDictionary[locale];
   const [days, setDays] = useState("30");
@@ -233,7 +235,9 @@ export function ProfileWork({
                   summary.data.deadlines.map((task) => (
                     <p key={task.id}>
                       <Link
-                        href={`/workspaces/${wid}/projects/${task.projectId}/tasks/${task.id}`}
+                        href={toHref(
+                          `/workspaces/${wid}/projects/${task.projectId}/tasks/${task.id}`,
+                        )}
                       >
                         {task.title}
                       </Link>{" "}
@@ -257,7 +261,7 @@ export function ProfileWork({
                 {summary.data.projects.map((project) => (
                   <Link
                     key={project.id}
-                    href={`/workspaces/${wid}/projects/${project.id}`}
+                    href={toHref(`/workspaces/${wid}/projects/${project.id}`)}
                   >
                     <h3>{project.name}</h3>
                     <span>
@@ -374,7 +378,9 @@ export function ProfileWork({
                         {item.resourceId.slice(0, 8)}
                       </small>
                       <Link
-                        href={`/workspaces/${wid}/projects/${item.projectId}${item.kind === "task" ? `/tasks/${item.resourceId}` : ""}`}
+                        href={toHref(
+                          `/workspaces/${wid}/projects/${item.projectId}${item.kind === "task" ? `/tasks/${item.resourceId}` : ""}`,
+                        )}
                       >
                         {item.name}
                       </Link>

@@ -158,8 +158,10 @@ test("one project tree, starred, pointer ordering, members, personal hiding and 
       menu.getByRole("button", { name: "Delete project", exact: true }),
     ).toBeVisible();
     await menu.getByRole("button", { name: "Add member", exact: true }).click();
-    await menu.locator('select[name="userId"]').selectOption(assignedUser.id);
-    await menu.getByRole("button", { name: "Add member", exact: true }).click();
+    await menu.getByLabel("Email or member name").fill(assignedEmail);
+    await menu
+      .getByRole("button", { name: "Add / create invite link", exact: true })
+      .click();
     await expect(menu).toHaveCount(0);
     await expect
       .poll(() =>
@@ -181,7 +183,10 @@ test("one project tree, starred, pointer ordering, members, personal hiding and 
     await menu
       .getByRole("link", { name: "Project settings", exact: true })
       .click();
-    await expect(page).toHaveURL(new RegExp(`${ids[0]}\\?view=settings`));
+    const alpha = await db.project.findUniqueOrThrow({ where: { id: ids[0] } });
+    await expect(page).toHaveURL(
+      new RegExp(`/p/${alpha.slug}\\?view=settings$`),
+    );
     await tree
       .getByRole("button", {
         name: "Project actions: Sidebar Beta",
@@ -280,9 +285,10 @@ test("one project tree, starred, pointer ordering, members, personal hiding and 
     await confirm.click();
     await expect(rows).toHaveCount(2);
     expect(await db.project.count({ where: { id: ids[2] } })).toBe(0);
-    await expect(page).toHaveURL(
-      new RegExp(`/workspaces/${owner.wid}/projects$`),
-    );
+    const workspace = await db.workspace.findUniqueOrThrow({
+      where: { id: owner.wid },
+    });
+    await expect(page).toHaveURL(new RegExp(`/w/${workspace.slug}/projects$`));
     await page.getByRole("button", { name: "Recent", exact: true }).click();
     await expect(
       page.getByRole("dialog").getByRole("link", { name: /Sidebar Gamma/ }),
@@ -308,6 +314,165 @@ test("one project tree, starred, pointer ordering, members, personal hiding and 
     await db.workspace.deleteMany({ where: { id: { in: workspaces } } });
     await db.user.deleteMany({
       where: { email: { in: [email, assignedEmail] } },
+    });
+    await db.$disconnect();
+  }
+});
+
+test("delete action follows current authority across ownership transfer, demotion and refresh", async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120000);
+  const db = new PrismaClient({ datasources: { db: { url: database } } });
+  const ownerEmail = `purge-owner-${randomUUID()}@example.test`;
+  const creatorEmail = `purge-creator-${randomUUID()}@example.test`;
+  const workspaces: string[] = [];
+  const ownerContext = await browser.newContext();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    const register = async (
+      request: typeof ownerContext.request,
+      email: string,
+    ) => {
+      const response = await request.post(
+        "http://localhost:4100/api/auth/register",
+        {
+          headers: { Origin: "http://localhost:3100" },
+          data: {
+            email,
+            password: "sidebar-test-password-12345",
+            name: "Purge QA",
+            workspaceName: "Purge workspace",
+          },
+        },
+      );
+      expect(response.status()).toBe(201);
+      const auth = (await response.json()) as { accessToken: string };
+      const user = await db.user.findUniqueOrThrow({ where: { email } });
+      const membership = await db.membership.findFirstOrThrow({
+        where: { userId: user.id },
+      });
+      workspaces.push(membership.workspaceId);
+      return {
+        id: user.id,
+        wid: membership.workspaceId,
+        headers: {
+          Origin: "http://localhost:3100",
+          Authorization: `Bearer ${auth.accessToken}`,
+        },
+      };
+    };
+    const owner = await register(ownerContext.request, ownerEmail);
+    const creator = await register(page.context().request, creatorEmail);
+    await db.membership.create({
+      data: { workspaceId: owner.wid, userId: creator.id, role: "MANAGER" },
+    });
+    const base = `http://localhost:4100/api/workspaces/${owner.wid}`;
+    const created = await page.context().request.post(`${base}/projects`, {
+      headers: creator.headers,
+      data: { name: "Authority Delta" },
+    });
+    expect(created.status()).toBe(201);
+    const pid = ((await created.json()) as { id: string }).id;
+    const transfer = async (
+      headers: Record<string, string>,
+      userId: string,
+    ) => {
+      const { version } = await db.project.findUniqueOrThrow({
+        where: { id: pid },
+      });
+      const response = await page
+        .context()
+        .request.post(`${base}/projects/${pid}/transfer-ownership`, {
+          headers,
+          data: { userId, version },
+        });
+      expect(response.status()).toBe(201);
+    };
+    await page.addInitScript(() =>
+      localStorage.setItem(
+        "taskflow-preferences",
+        JSON.stringify({
+          state: { locale: "en", dark: false, collapsed: false },
+          version: 0,
+        }),
+      ),
+    );
+    await page.goto(`/workspaces/${owner.wid}/projects/${pid}`);
+    const menu = page.getByRole("dialog");
+    const deleteButton = menu.getByRole("button", {
+      name: "Delete project",
+      exact: true,
+    });
+    const openMenu = () =>
+      page
+        .getByRole("button", {
+          name: "Project actions: Authority Delta",
+          exact: true,
+        })
+        .click();
+    await openMenu();
+    await expect(deleteButton).toBeVisible();
+    await page.keyboard.press("Escape");
+    await transfer(creator.headers, owner.id);
+    await openMenu();
+    await expect(deleteButton).toBeVisible();
+    await deleteButton.click();
+    await menu.getByRole("textbox").fill("Authority Delta");
+    const demoted = await ownerContext.request.patch(
+      `${base}/members/${creator.id}`,
+      { headers: owner.headers, data: { role: "MEMBER" } },
+    );
+    expect(demoted.status()).toBe(200);
+    await menu
+      .getByRole("button", { name: "Delete project", exact: true })
+      .click();
+    await expect(menu.getByRole("alert")).toBeVisible();
+    expect(await db.project.count({ where: { id: pid } })).toBe(1);
+    // Negative checks only after a fresh detail response has rendered.
+    const openMenuWithoutDelete = async () => {
+      const detail = page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname ===
+            `/api/workspaces/${owner.wid}/projects/${pid}` &&
+          response.ok(),
+      );
+      await openMenu();
+      expect(
+        ((await (await detail).json()) as { canDelete: boolean }).canDelete,
+      ).toBe(false);
+      await expect(menu.getByRole("status")).toHaveCount(0);
+      await expect(menu.getByRole("alert")).toHaveCount(0);
+      await expect(
+        menu.getByRole("link", { name: "Project settings", exact: true }),
+      ).toHaveCount(0);
+      await expect(deleteButton).toHaveCount(0);
+    };
+    await page.keyboard.press("Escape");
+    await openMenuWithoutDelete();
+    await page.keyboard.press("Escape");
+    await page.reload();
+    await openMenuWithoutDelete();
+    await page.keyboard.press("Escape");
+    await transfer(owner.headers, creator.id);
+    await openMenu();
+    await expect(deleteButton).toBeVisible();
+    await deleteButton.click();
+    await menu.getByRole("textbox").fill("Authority Delta");
+    await menu
+      .getByRole("button", { name: "Delete project", exact: true })
+      .click();
+    await expect(menu).toHaveCount(0);
+    await expect.poll(() => db.project.count({ where: { id: pid } })).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await ownerContext.close();
+    await db.workspace.deleteMany({ where: { id: { in: workspaces } } });
+    await db.user.deleteMany({
+      where: { email: { in: [ownerEmail, creatorEmail] } },
     });
     await db.$disconnect();
   }

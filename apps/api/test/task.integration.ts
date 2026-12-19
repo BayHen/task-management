@@ -49,10 +49,12 @@ async function run() {
     token: string,
     body?: unknown,
     method = body === undefined ? "GET" : "POST",
+    extra: Record<string, string> = {},
   ) {
     return fetch(base + path, {
       method,
       headers: {
+        ...extra,
         "Content-Type": "application/json",
         Origin: env.WEB_ORIGIN,
         Authorization: "Bearer " + token,
@@ -584,6 +586,63 @@ async function run() {
     ]);
     assert.deepEqual(edits.map((r) => r.status).sort(), [200, 409]);
     main = await get(mainPath);
+    const review = await req(mainPath + "/transition", owner.token, {
+      version: main.version,
+      status: "IN_REVIEW",
+    });
+    assert.equal(review.status, 201);
+    main = (await review.json()) as Item;
+    const statusRace = await Promise.all(
+      (
+        [
+          [owner, "IN_PROGRESS"],
+          [member, "BLOCKED"],
+        ] as const
+      ).map(async ([person, status]) => ({
+        status,
+        code: (
+          await req(mainPath + "/transition", person.token, {
+            version: main.version,
+            status,
+          })
+        ).status,
+      })),
+    );
+    assert.deepEqual(statusRace.map((r) => r.code).sort(), [201, 409]);
+    const winner = statusRace.find((r) => r.code === 201)!.status;
+    main = await get(mainPath);
+    assert.equal(main.status, winner);
+    for (const key of ["deadlineNotice", "deadlineRevision"])
+      assert.equal(key in main, false);
+    const raceHistory = await db.auditLog.findMany({
+      where: { entityId: main.id, action: "task.status_changed" },
+    });
+    assert.deepEqual(
+      raceHistory
+        .map((row) => (row.changes as { status: string[] }).status)
+        .filter(([from]) => from === "IN_REVIEW"),
+      [["IN_REVIEW", winner]],
+    );
+    const card = await create("Card beside a moved anchor");
+    const movedAnchor = await create("Moved anchor");
+    assert.equal(
+      (
+        await req(tasks + `/${movedAnchor.id}/transition`, owner.token, {
+          version: movedAnchor.version,
+          status: "BLOCKED",
+        })
+      ).status,
+      201,
+    );
+    assert.equal(
+      (
+        await req(tasks + `/${card.id}/reorder`, owner.token, {
+          version: card.version,
+          beforeId: movedAnchor.id,
+        })
+      ).status,
+      409,
+    );
     const creator = await create("Member-created task", {}, member.token);
     assert.equal(
       (
@@ -809,6 +868,23 @@ async function run() {
     assert.ok(
       movedHistory.items.some((entry) => entry.action === "task.moved"),
     );
+    const movedFrom = async (token: string) =>
+      (
+        (await (await req(newPath + "/activity", token)).json()) as {
+          items: { action: string; changes: { projectId?: unknown } }[];
+        }
+      ).items.find((entry) => entry.action === "task.moved")!.changes.projectId;
+    assert.deepEqual(await movedFrom(owner.token), [source.id, destination.id]);
+    const membershipKey = {
+      projectId: source.id,
+      userId: member.user.id,
+      workspaceId: wid,
+    };
+    const sourceMember = await db.projectMember.delete({
+      where: { projectId_userId_workspaceId: membershipKey },
+    });
+    assert.deepEqual(await movedFrom(member.token), [null, destination.id]);
+    await db.projectMember.create({ data: sourceMember });
     for (const [path, body, method] of [
       [newPath, undefined, "GET"],
       [newPath, { version: main.version, title: "Cross" }, "PATCH"],
@@ -1102,6 +1178,98 @@ async function run() {
     );
     console.log(
       "PASS: seven-day Kanban retention, unfiltered list/detail, accurate column pagination/counts and reopening/recompletion",
+    );
+
+    // Idempotent creation: retries with one key create one task.
+    const preflight = await fetch(base + tasks, {
+      method: "OPTIONS",
+      headers: {
+        Origin: env.WEB_ORIGIN,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers":
+          "content-type,authorization,idempotency-key",
+      },
+    });
+    assert.match(
+      preflight.headers.get("access-control-allow-headers") ?? "",
+      /idempotency-key/i,
+    );
+    const createKey: string = randomUUID();
+    const keyed = (body: unknown, token = owner.token, key = createKey) =>
+      req(tasks, token, body, "POST", { "Idempotency-Key": key });
+    const otherProject = await makeProject("Keyed other");
+    const once = { title: "Keyed task " + suffix, priority: "LOW" };
+    const replies = await Promise.all([keyed(once), keyed(once)]);
+    assert.deepEqual(
+      replies.map((r) => r.status),
+      [201, 201],
+    );
+    const [firstReply, secondReply] = (await Promise.all(
+      replies.map((r) => r.json()),
+    )) as Item[];
+    assert.equal(firstReply!.id, secondReply!.id);
+    assert.equal(await db.task.count({ where: { title: once.title } }), 1);
+    assert.equal(
+      (await keyed({ ...once, priority: "HIGH" })).status,
+      409,
+      "a reused key with a different body must not create",
+    );
+    assert.equal(
+      (
+        await req(
+          `${projects}/${otherProject.id}/tasks`,
+          owner.token,
+          once,
+          "POST",
+          {
+            "Idempotency-Key": createKey,
+          },
+        )
+      ).status,
+      409,
+      "a reused key in another project must not create",
+    );
+    assert.equal(await db.task.count({ where: { title: once.title } }), 1);
+    assert.equal((await keyed(once, owner.token, "not-a-uuid")).status, 400);
+    // Keys are per user: the same key from another member is a new request
+    // (a shared key would answer 409, being bound to the owner's other project).
+    const keyMember = await register(5);
+    await db.membership.create({
+      data: { workspaceId: wid, userId: keyMember.user.id, role: "MEMBER" },
+    });
+    await addMember(otherProject.id, keyMember.user.id);
+    const memberReply = await req(
+      `${projects}/${otherProject.id}/tasks`,
+      keyMember.token,
+      once,
+      "POST",
+      { "Idempotency-Key": createKey },
+    );
+    assert.equal(memberReply.status, 201);
+    assert.notEqual(((await memberReply.json()) as Item).id, firstReply!.id);
+    // Expired keys no longer replay.
+    await db.taskCreateRequest.updateMany({
+      where: { workspaceId: wid, userId: owner.user.id, key: createKey },
+      data: { createdAt: new Date(Date.now() - 25 * 3600000) },
+    });
+    assert.equal((await keyed(once)).status, 201);
+    assert.equal(await db.task.count({ where: { title: once.title } }), 3);
+    // Permanently removed tasks take their keys with them.
+    const keyedTasks = await db.task.findMany({
+      where: { title: once.title },
+      select: { id: true },
+    });
+    await db.task.deleteMany({
+      where: { id: { in: keyedTasks.map((t) => t.id) } },
+    });
+    assert.equal(
+      await db.taskCreateRequest.count({
+        where: { taskId: { in: keyedTasks.map((t) => t.id) } },
+      }),
+      0,
+    );
+    console.log(
+      "PASS: idempotent task creation (concurrent replay, body/project mismatch, per-user scope, expiry, cascade, CORS)",
     );
     console.log(
       "PASS: canonical task CRUD/soft-delete/restore, multiple assignees and permissions, creator/assignee edits, strict transitions/completion/reopen, invalid dates, overdue, optimistic edit/reorder concurrency, ordering rebalance, My Tasks/filter/pagination, tenant/project FK isolation, atomic moves, role demotion/member removal clearing assignments, assignment/removal race, archived writes denied, progress/dashboard exclude trash",

@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
@@ -38,6 +39,7 @@ export function WorkloadSummary({
   filters: string;
 }) {
   const t = analyticsText[locale];
+  const toHref = useHref();
   const [page, setPage] = useState(1),
     [dayPage, setDayPage] = useState(0),
     [error, setError] = useState(false),
@@ -172,7 +174,11 @@ export function WorkloadSummary({
                       <td>
                         {m.projects.map((p) => (
                           <div key={p.id}>
-                            <Link href={`/workspaces/${wid}/projects/${p.id}`}>
+                            <Link
+                              href={toHref(
+                                `/workspaces/${wid}/projects/${p.id}`,
+                              )}
+                            >
                               {p.name}: {p.assigned}
                             </Link>
                           </div>

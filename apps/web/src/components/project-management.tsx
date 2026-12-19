@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import { ProjectTaskSettings } from "./advanced-task";
 import { ProjectHeader, ProjectNavigation } from "./project-navigation";
 import { PriorityIndicator, StatusBadge } from "./ui/patterns";
@@ -7,7 +8,7 @@ import { FormEvent, useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, ArrowUpRight, Flag, CalendarDays } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { usePreferences } from "@/lib/store";
 import { CoreText, message } from "@/lib/core-dictionary";
 import {
@@ -142,6 +143,7 @@ export function ProjectIndex({ workspaceId }: { workspaceId: string }) {
 }
 function ProjectList({ wid, role, t }: ManagementContext) {
   const client = useQueryClient();
+  const toHref = useHref();
   const { locale } = usePreferences();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
@@ -256,7 +258,7 @@ function ProjectList({ wid, role, t }: ManagementContext) {
         <div className="core-list">
           {projects.data.items.map((p) => (
             <Link
-              href={`/workspaces/${wid}/projects/${p.id}`}
+              href={toHref(`/workspaces/${wid}/projects/${p.id}`)}
               className="core-list-item"
               key={p.id}
             >
@@ -387,6 +389,7 @@ function ProjectContent({
   const client = useQueryClient();
   const view = useSearchParams().get("view") ?? "list";
   const { locale } = usePreferences();
+  const toHref = useHref();
   const base = `/workspaces/${wid}/projects/${projectId}`;
   const project = useQuery({
     queryKey: ["project", wid, projectId],
@@ -409,7 +412,13 @@ function ProjectContent({
     text: string;
     run: () => Promise<boolean>;
   } | null>(null);
-  async function run(path: string, body: unknown, method?: "PATCH" | "DELETE") {
+  async function run(
+    path: string,
+    body: unknown,
+    method?: "PATCH" | "DELETE",
+    // Moves an open form to the current version; returns false when unchanged.
+    adopt?: (current: Project) => boolean,
+  ) {
     setBusy(true);
     setError("");
     setNotice("");
@@ -423,7 +432,15 @@ function ProjectContent({
       setConfirm(null);
       return true;
     } catch (e) {
-      setError(message(t, e));
+      const current =
+        e instanceof ApiError && e.status === 409
+          ? (await project.refetch()).data
+          : undefined;
+      setError(
+        current && adopt?.(current)
+          ? `${t.itemChanged} ${t.draftKept}`
+          : message(t, e),
+      );
       return false;
     } finally {
       setBusy(false);
@@ -454,12 +471,20 @@ function ProjectContent({
         base + `/milestones/${milestone.id}`,
         { ...fields, version: milestone.version },
         "PATCH",
+        ({ milestones }) => {
+          const version = milestones.find(
+            (row) => row.id === milestone.id,
+          )?.version;
+          if (!version || version === milestone.version) return false;
+          setMilestone({ ...milestone, version });
+          return true;
+        },
       );
     else await run(base + "/milestones", fields);
   }
   return (
     <div className="project-workspace" data-view={view}>
-      <Link className="core-back" href={`/workspaces/${wid}/projects`}>
+      <Link className="core-back" href={toHref(`/workspaces/${wid}/projects`)}>
         ← {t.allProjects}
       </Link>
       {error && (
@@ -624,7 +649,9 @@ function ProjectContent({
           <div className="member-row" key={m.userId}>
             <div>
               <strong>{m.membership.user.name}</strong>
-              <small>{m.membership.user.email}</small>
+              {m.membership.user.email && (
+                <small>{m.membership.user.email}</small>
+              )}
             </div>
             <span className="core-badge">
               {m.userId === p.ownerId ? t.owner : label(t, m.membership.role)}
@@ -672,6 +699,10 @@ function ProjectContent({
                 base,
                 { ...projectBody(e.currentTarget), version: editing.version },
                 "PATCH",
+                ({ version }) => {
+                  setEditing({ ...editing, version });
+                  return version !== editing.version;
+                },
               );
             }}
           >
@@ -741,6 +772,11 @@ function ProjectContent({
                   base +
                     (memberForm.transfer ? "/transfer-ownership" : "/members"),
                   { userId: f.get("userId"), version: memberForm.version },
+                  undefined,
+                  ({ version }) => {
+                    setMemberForm({ ...memberForm, version });
+                    return version !== memberForm.version;
+                  },
                 );
               }}
             >

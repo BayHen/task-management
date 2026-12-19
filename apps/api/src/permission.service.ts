@@ -29,6 +29,18 @@ export class PermissionService {
   manage(role: WorkspaceRole) {
     if (role !== "OWNER" && role !== "MANAGER") throw new ForbiddenException();
   }
+  /** Only workspace managers see the email addresses of other members. */
+  visibleContact(
+    viewer: { userId: string; role: WorkspaceRole },
+    user: { id: string; name: string; email: string },
+  ) {
+    const { email, ...contact } = user;
+    return viewer.role === "OWNER" ||
+      viewer.role === "MANAGER" ||
+      viewer.userId === user.id
+      ? { ...contact, email }
+      : contact;
+  }
   memberChange(
     actor: WorkspaceRole,
     target: WorkspaceRole,
@@ -41,6 +53,20 @@ export class PermissionService {
       (actor === "MANAGER" && (target === "MANAGER" || next === "MANAGER"))
     )
       throw new ForbiddenException("Owner approval required");
+  }
+  /** Permanent deletion: the original creator, and only while they still manage the project. */
+  canPurge(
+    membership: { userId: string; role: WorkspaceRole },
+    project: { ownerId: string },
+    creatorId: string | null | undefined,
+  ) {
+    return (
+      creatorId === membership.userId &&
+      membership.role !== "VIEWER" &&
+      (membership.role === "OWNER" ||
+        membership.role === "MANAGER" ||
+        project.ownerId === membership.userId)
+    );
   }
   async clearTaskAssignments(
     tx: Transaction,

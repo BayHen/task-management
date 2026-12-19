@@ -1,8 +1,9 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCanonicalPath, useHref } from "@/lib/route-path";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import {
   useInfiniteQuery,
   useQuery,
@@ -49,6 +50,7 @@ function ProjectRow({
   dragLabel: string;
   menuLabel: string;
 }) {
+  const toHref = useHref();
   const { ref, handleRef, isDragging } = useDraggable({ id: project.id });
   const { ref: dropRef, isDropTarget } = useDroppable({
     id: `project:${project.id}`,
@@ -66,7 +68,7 @@ function ProjectRow({
           <GripVertical size={13} />
         </button>
         <Link
-          href={`/workspaces/${wid}/projects/${project.id}`}
+          href={toHref(`/workspaces/${wid}/projects/${project.id}`)}
           aria-label={project.name}
           title={project.name}
           aria-current={active ? "page" : undefined}
@@ -105,7 +107,8 @@ export function SidebarProjects({
   const { locale } = usePreferences();
   const t = coreDictionary[locale];
   const ui = enterpriseText[locale];
-  const pathname = usePathname();
+  const pathname = useCanonicalPath();
+  const toHref = useHref();
   const router = useRouter();
   const client = useQueryClient();
   const { groups, update } = useProjectNavigation();
@@ -156,9 +159,18 @@ export function SidebarProjects({
   });
   const canManage = detail.data?.canManage && !detail.data.archivedAt;
   const canDelete = detail.data?.canDelete === true;
+  // Workspace invitations need a workspace OWNER/MANAGER; the API enforces it too.
+  const [inviteLink, setInviteLink] = useState("");
+  const [inviteNotice, setInviteNotice] = useState("");
+  // Bumped on close and each submit so late invite responses are dropped.
+  const inviteRequest = useRef(0);
   function closeMenu() {
     setSelected(null);
     setAdding(false);
+    inviteRequest.current++;
+    setBusy(false);
+    setInviteLink("");
+    setInviteNotice("");
     setDeleting(false);
     setConfirmation("");
     setError("");
@@ -185,7 +197,7 @@ export function SidebarProjects({
   const base = `/workspaces/${wid}/projects`;
   if (collapsed)
     return (
-      <Link href={base} title={t.projects} onClick={onNavigate}>
+      <Link href={toHref(base)} title={t.projects} onClick={onNavigate}>
         <Folder size={18} />
         <span className="nav-label">{t.projects}</span>
       </Link>
@@ -278,7 +290,7 @@ export function SidebarProjects({
           )}
           <Link
             className="sidebar-project-footer"
-            href={base}
+            href={toHref(base)}
             onClick={onNavigate}
           >
             {ui.allProjects}
@@ -333,7 +345,7 @@ export function SidebarProjects({
                       });
                       closeMenu();
                       if (pathname.includes(`/projects/${id}`))
-                        router.push(base);
+                        router.push(toHref(base));
                       await client.invalidateQueries();
                     } catch (cause) {
                       setError(message(t, cause));
@@ -418,7 +430,7 @@ export function SidebarProjects({
                           {t.addMember}
                         </Button>
                         <Link
-                          href={`${base}/${selected.id}?view=settings`}
+                          href={toHref(`${base}/${selected.id}?view=settings`)}
                           onClick={() => {
                             closeMenu();
                             onNavigate();
@@ -456,30 +468,66 @@ export function SidebarProjects({
                   onSubmit={async (event) => {
                     event.preventDefault();
                     if (busy || !canManage || !detail.data) return;
-                    const user = new FormData(event.currentTarget).get(
-                      "userId",
+                    const form = event.currentTarget;
+                    const data = new FormData(
+                      form,
+                      (event.nativeEvent as SubmitEvent).submitter,
                     );
+                    const value = String(data.get("email") ?? "").trim();
+                    const email = value.toLowerCase();
+                    // Emails match by email only; names match only members whose
+                    // email is hidden from the caller.
+                    const matches =
+                      members.data?.filter((member) =>
+                        value.includes("@")
+                          ? member.user.email?.toLowerCase() === email
+                          : !member.user.email && member.user.name === value,
+                      ) ?? [];
+                    const existing =
+                      matches.length === 1 ? matches[0] : undefined;
                     setBusy(true);
                     setError("");
+                    setInviteNotice("");
+                    setInviteLink("");
+                    const request = ++inviteRequest.current;
                     try {
-                      await api(`${base}/${selected.id}/members`, {
-                        userId: user,
-                        version: detail.data.version,
-                      });
+                      if (existing) {
+                        await api(`${base}/${selected.id}/members`, {
+                          userId: existing.userId,
+                          version: detail.data.version,
+                        });
+                        await client.invalidateQueries({
+                          queryKey: ["project", wid, selected.id],
+                        });
+                        if (request === inviteRequest.current) closeMenu();
+                        return;
+                      }
+                      const result = await api<{ link?: string }>(
+                        `/workspaces/${wid}/invitations`,
+                        {
+                          email,
+                          role: "MEMBER",
+                          delivery: data.get("delivery"),
+                          projectId: selected.id,
+                        },
+                      );
+                      if (request !== inviteRequest.current) return;
+                      setInviteLink(result?.link ?? "");
+                      setInviteNotice(result?.link ? "" : t.emailQueued);
+                      form.reset();
                       await client.invalidateQueries({
-                        queryKey: ["project", wid, selected.id],
+                        queryKey: ["invitations", wid],
                       });
-                      closeMenu();
                     } catch (cause) {
-                      setError(message(t, cause));
+                      if (request === inviteRequest.current)
+                        setError(message(t, cause));
                     } finally {
-                      setBusy(false);
+                      if (request === inviteRequest.current) setBusy(false);
                     }
                   }}
                 >
-                  {members.isPending ? (
-                    <p role="status">{t.loading}</p>
-                  ) : members.error ? (
+                  <p>{t.inviteToProjectHelp}</p>
+                  {members.error && (
                     <p role="alert">
                       {message(t, members.error)}
                       <Button
@@ -489,32 +537,78 @@ export function SidebarProjects({
                         {t.retry}
                       </Button>
                     </p>
-                  ) : (
-                    <Field label={t.members} name="userId">
-                      <select name="userId" required>
-                        <option value="">{t.selectMembers}</option>
-                        {members.data
-                          ?.filter(
-                            (member) =>
-                              member.role !== "VIEWER" &&
-                              !detail.data?.members.some(
-                                (current) => current.userId === member.userId,
-                              ),
-                          )
-                          .map((member) => (
-                            <option key={member.userId} value={member.userId}>
-                              {member.user.name} · {member.user.email}
-                            </option>
-                          ))}
-                      </select>
-                    </Field>
                   )}
+                  <Field label={t.emailOrName} name="email">
+                    <input
+                      name="email"
+                      type="text"
+                      required
+                      list="project-member-emails"
+                      autoComplete="off"
+                    />
+                  </Field>
+                  <datalist id="project-member-emails">
+                    {members.data
+                      ?.filter(
+                        (member) =>
+                          member.role !== "VIEWER" &&
+                          !detail.data?.members.some(
+                            (current) => current.userId === member.userId,
+                          ),
+                      )
+                      .map((member) => (
+                        <option
+                          key={member.userId}
+                          value={member.user.email ?? member.user.name}
+                        >
+                          {member.user.name}
+                        </option>
+                      ))}
+                  </datalist>
                   <Button
                     type="submit"
-                    disabled={busy || !canManage || !members.data}
+                    name="delivery"
+                    value="MANUAL"
+                    disabled={busy || !members.data}
                   >
-                    {busy ? t.loading : t.addMember}
+                    {busy ? t.loading : t.inviteByLink}
                   </Button>
+                  <Button
+                    type="submit"
+                    name="delivery"
+                    value="EMAIL"
+                    variant="ghost"
+                    disabled={busy || !members.data}
+                  >
+                    {t.inviteByEmail}
+                  </Button>
+                  {inviteNotice && <p role="status">{inviteNotice}</p>}
+                  {inviteLink && (
+                    <>
+                      <p>{t.copyHelp}</p>
+                      <textarea
+                        aria-label={t.token}
+                        readOnly
+                        value={inviteLink}
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        onClick={() => {
+                          const request = inviteRequest.current;
+                          void navigator.clipboard
+                            .writeText(inviteLink)
+                            .then(() => {
+                              if (request === inviteRequest.current)
+                                setInviteNotice(t.copied);
+                            })
+                            .catch(() => undefined);
+                        }}
+                      >
+                        {t.copyLink}
+                      </Button>
+                    </>
+                  )}
                 </form>
               )}
             </div>

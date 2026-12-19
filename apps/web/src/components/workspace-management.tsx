@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import { useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,7 +16,7 @@ import { Avatar } from "./ui/patterns";
 type Member = {
   userId: string;
   role: string;
-  user: { id: string; name: string; email: string };
+  user: { id: string; name: string; email?: string };
 };
 type Invitation = {
   id: string;
@@ -35,6 +36,7 @@ export function WorkspaceIndex() {
 }
 function WorkspaceList({ t }: ManagementContext) {
   const client = useQueryClient();
+  const toHref = useHref();
   const list = useQuery({
     queryKey: ["workspaces"],
     queryFn: () => api<Membership[]>("/workspaces"),
@@ -58,7 +60,7 @@ function WorkspaceList({ t }: ManagementContext) {
         {list.data?.map((m) => (
           <Link
             className="workspace-tile"
-            href={`/workspaces/${m.workspace.id}/settings`}
+            href={toHref(`/workspaces/${m.workspace.id}/settings`)}
             key={m.workspace.id}
           >
             <span className="workspace-initial">
@@ -118,6 +120,7 @@ export function WorkspaceSettings({ workspaceId }: { workspaceId: string }) {
 }
 function SettingsContent({ wid, role, userId, t }: ManagementContext) {
   const client = useQueryClient();
+  const toHref = useHref();
   const base = `/workspaces/${wid}`;
   const manage = role === "OWNER" || role === "MANAGER";
   const settings = useQuery({
@@ -245,7 +248,7 @@ function SettingsContent({ wid, role, userId, t }: ManagementContext) {
           {members.data?.map((m) => (
             <div className="member-row" key={m.userId}>
               <div>
-                <Link href={`/workspaces/${wid}/members/${m.userId}`}>
+                <Link href={toHref(`/workspaces/${wid}/members/${m.userId}`)}>
                   <Avatar
                     name={m.user.name}
                     userId={m.userId}
@@ -253,7 +256,7 @@ function SettingsContent({ wid, role, userId, t }: ManagementContext) {
                   />{" "}
                   <strong>{m.user.name}</strong>
                 </Link>
-                <small>{m.user.email}</small>
+                {m.user.email && <small>{m.user.email}</small>}
               </div>
               <span className="core-badge">{t[m.role as "OWNER"]}</span>
               {manage &&

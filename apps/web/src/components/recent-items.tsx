@@ -1,6 +1,6 @@
 "use client";
+import { useCanonicalPath, useHref } from "@/lib/route-path";
 import { useEffect, useState } from "react";
-import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { create } from "zustand";
@@ -102,7 +102,8 @@ export function RecentItems({ wid, userId }: { wid: string; userId: string }) {
   useEffect(() => {
     void useRecent.persist?.rehydrate();
   }, []);
-  const pathname = usePathname();
+  const pathname = useCanonicalPath();
+  const toHref = useHref();
   const { locale } = usePreferences();
   const t = coreDictionary[locale];
   const ui = enterpriseText[locale];
@@ -179,7 +180,7 @@ export function RecentItems({ wid, userId }: { wid: string; userId: string }) {
                           {group.map((item) => (
                             <li key={item.href}>
                               <Link
-                                href={item.href}
+                                href={toHref(item.href)}
                                 onClick={() => setOpen(false)}
                               >
                                 {item.task ? (

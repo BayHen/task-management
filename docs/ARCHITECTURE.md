@@ -52,7 +52,7 @@ Docker Compose runs development PostgreSQL/Redis bound to loopback with persiste
 
 ## External planning/review status
 
-The configured C2C workspace connector remains read-only. ChatGPT completed an independent source review for the final Foundation audit; Codex executes fixes and records actual command output for independent re-review. See FOUNDATION_REVIEW.md for the final status. Earlier review unavailability was historical.
+The configured C2C workspace connector remains read-only. ChatGPT completed an independent source review for the final Foundation audit; Codex executes fixes and records actual command output for independent re-review. The final Foundation review is in Git history (`docs/FOUNDATION_REVIEW.md` before its removal).
 
 ## Phase 2 workspace/project implementation
 

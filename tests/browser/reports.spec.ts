@@ -228,11 +228,11 @@ test("report preview, filters, real CSV/XLSX, permissions and mobile layout", as
     await page
       .locator(".workspace-picker select")
       .selectOption(other.workspaceId);
-    await expect(page).toHaveURL(`/workspaces/${other.workspaceId}/settings`);
-    await page
-      .locator(`a[href="/workspaces/${other.workspaceId}/reports"]`)
-      .first()
-      .click();
+    const { slug: otherSlug } = await db.workspace.findUniqueOrThrow({
+      where: { id: other.workspaceId },
+    });
+    await expect(page).toHaveURL(`/w/${otherSlug}/settings`);
+    await page.locator(`a[href="/w/${otherSlug}/reports"]`).first().click();
     await expect(page.locator(".core-table tbody tr")).toHaveCount(1);
     await page.keyboard.press("Control+k");
     await page.getByRole("dialog").getByRole("textbox").fill("cong viec");

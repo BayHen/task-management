@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { CoreText, message } from "@/lib/core-dictionary";
+import { newerTask } from "@/lib/edit-conflict";
 import { Button } from "./ui/button";
 
 type Recurrence = {
@@ -36,17 +37,24 @@ export function TaskRecurrence({
   t: CoreText;
 }) {
   const client = useQueryClient();
-  const [editing, setEditing] = useState(false);
+  // Snapshot taken when the form opens, so a refresh cannot replace typed values.
+  // The version comes with the schedule: pairing it with the separately cached
+  // task could hide a schedule change made by someone else.
+  const [editing, setEditing] = useState<{
+    version: number;
+    rule: Recurrence | null;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const path = `${base}/recurrence`;
   const query = useQuery({
     queryKey: ["task-recurrence", base],
-    queryFn: () => api<{ item: Recurrence | null }>(path),
+    queryFn: () => api<{ version: number; item: Recurrence | null }>(path),
   });
   const recurrence = query.data?.item;
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!editing) return;
     const form = new FormData(event.currentTarget);
     setBusy(true);
     setError("");
@@ -54,6 +62,7 @@ export function TaskRecurrence({
       await api(
         path,
         {
+          version: editing.version,
           unit: String(form.get("unit")),
           interval: Number(form.get("interval")),
           timezone: String(form.get("timezone")),
@@ -63,11 +72,12 @@ export function TaskRecurrence({
         true,
         "PUT",
       );
-      await client.invalidateQueries({ queryKey: ["task-recurrence", base] });
-      await client.invalidateQueries({ queryKey: ["task-activity", base] });
-      setEditing(false);
+      await client.invalidateQueries();
+      setEditing(null);
     } catch (cause) {
-      setError(message(t, cause));
+      const fresh = await newerTask(cause, base, editing.version);
+      if (fresh) setEditing({ ...editing, version: fresh.version });
+      setError(fresh ? `${t.itemChanged} ${t.draftKept}` : message(t, cause));
     } finally {
       setBusy(false);
     }
@@ -77,8 +87,7 @@ export function TaskRecurrence({
     setError("");
     try {
       await api(`${path}/${recurrence?.pausedAt ? "resume" : "pause"}`, {});
-      await client.invalidateQueries({ queryKey: ["task-recurrence", base] });
-      await client.invalidateQueries({ queryKey: ["task-activity", base] });
+      await client.invalidateQueries();
     } catch (cause) {
       setError(message(t, cause));
     } finally {
@@ -93,7 +102,18 @@ export function TaskRecurrence({
       <div className="task-comments-heading">
         <h3 id="task-recurrence-title">{t.recurrence}</h3>
         {canManage && (
-          <Button variant="ghost" onClick={() => setEditing(!editing)}>
+          <Button
+            variant="ghost"
+            disabled={!editing && (query.isFetching || query.isError)}
+            onClick={() => {
+              setError("");
+              setEditing(
+                editing || !query.data
+                  ? null
+                  : { version: query.data.version, rule: query.data.item },
+              );
+            }}
+          >
             {recurrence ? t.edit : t.recurrenceSet}
           </Button>
         )}
@@ -130,14 +150,10 @@ export function TaskRecurrence({
         </Button>
       )}
       {editing && canManage && (
-        <form
-          className="core-form"
-          onSubmit={(event) => void save(event)}
-          key={recurrence?.nextOccurrence ?? "new"}
-        >
+        <form className="core-form" onSubmit={(event) => void save(event)}>
           <label>
             {t.recurrenceUnit}
-            <select name="unit" defaultValue={recurrence?.unit ?? "DAILY"}>
+            <select name="unit" defaultValue={editing.rule?.unit ?? "DAILY"}>
               <option value="DAILY">{t.recurrenceDaily}</option>
               <option value="WEEKLY">{t.recurrenceWeekly}</option>
               <option value="MONTHLY">{t.recurrenceMonthly}</option>
@@ -150,7 +166,7 @@ export function TaskRecurrence({
               name="interval"
               min="1"
               max="365"
-              defaultValue={recurrence?.interval ?? 1}
+              defaultValue={editing.rule?.interval ?? 1}
               required
             />
           </label>
@@ -158,7 +174,7 @@ export function TaskRecurrence({
             {t.recurrenceTimezone}
             <select
               name="timezone"
-              defaultValue={recurrence?.timezone ?? "Asia/Ho_Chi_Minh"}
+              defaultValue={editing.rule?.timezone ?? "Asia/Ho_Chi_Minh"}
             >
               <option value="Asia/Ho_Chi_Minh">Asia/Ho_Chi_Minh</option>
               <option value="UTC">UTC</option>
@@ -170,7 +186,7 @@ export function TaskRecurrence({
               type="date"
               name="anchorDate"
               defaultValue={
-                recurrence?.anchorDate.slice(0, 10) ?? todayVietnam()
+                editing.rule?.anchorDate.slice(0, 10) ?? todayVietnam()
               }
               required
             />
@@ -180,7 +196,7 @@ export function TaskRecurrence({
             <input
               type="date"
               name="endDate"
-              defaultValue={recurrence?.endDate?.slice(0, 10) ?? ""}
+              defaultValue={editing.rule?.endDate?.slice(0, 10) ?? ""}
             />
           </label>
           {error && <p role="alert">{error}</p>}

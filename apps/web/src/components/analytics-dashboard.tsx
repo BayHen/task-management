@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import { useState, type FormEvent, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -43,6 +44,7 @@ export function AnalyticsDashboard({
   const [page, setPage] = useState(1);
   const [range, setRange] = useState({ from: "", to: "" });
   const root = `/workspaces/${wid}`;
+  const toHref = useHref();
   const projects = useQuery({
     queryKey: ["analytics-project-options", wid, page],
     queryFn: () =>
@@ -388,7 +390,7 @@ export function AnalyticsDashboard({
                 <ul>
                   {report.data.milestones.map((m) => (
                     <li key={m.id}>
-                      <Link href={`${root}/projects/${m.projectId}`}>
+                      <Link href={toHref(`${root}/projects/${m.projectId}`)}>
                         {m.name}
                       </Link>{" "}
                       · {m.completedAt ? t.completed : t.remaining} ·{" "}
@@ -417,7 +419,7 @@ export function AnalyticsDashboard({
                       {report.data.progress.map((p) => (
                         <tr key={p.id}>
                           <th scope="row">
-                            <Link href={`${root}/projects/${p.id}`}>
+                            <Link href={toHref(`${root}/projects/${p.id}`)}>
                               {p.name}
                             </Link>
                           </th>
@@ -460,7 +462,9 @@ export function AnalyticsDashboard({
                     {report.data.deadlines.map((task) => (
                       <li key={task.id}>
                         <Link
-                          href={`${root}/projects/${task.projectId}/tasks/${task.id}`}
+                          href={toHref(
+                            `${root}/projects/${task.projectId}/tasks/${task.id}`,
+                          )}
                         >
                           {task.title}
                         </Link>{" "}

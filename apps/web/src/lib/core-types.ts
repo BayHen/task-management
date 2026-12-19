@@ -2,7 +2,7 @@ export type ProjectMember = {
   userId: string;
   membership: {
     role: string;
-    user: { id: string; name: string; email: string };
+    user: { id: string; name: string; email?: string };
   };
 };
 export type Milestone = {
@@ -17,6 +17,7 @@ export type Project = {
   id: string;
   workspaceId: string;
   name: string;
+  slug: string;
   description: string;
   ownerId: string;
   status: string;
@@ -101,7 +102,7 @@ export const defaultPersonalTaskSettings: PersonalTaskSettings = {
 export type WorkspaceMember = {
   userId: string;
   role: string;
-  user: { id: string; name: string; email: string };
+  user: { id: string; name: string; email?: string };
 };
 export const priorities = ["LOW", "MEDIUM", "HIGH", "URGENT"];
 export const projectStatuses = [

@@ -185,6 +185,28 @@ async function run() {
     );
     p = await get();
     assert.equal((await req(path, viewer.token)).status, 200);
+    type Person = {
+      userId: string;
+      membership: { user: { email?: string } };
+    };
+    for (const [account, seesAll] of [
+      [owner, true],
+      [member, false],
+      [viewer, false],
+    ] as const) {
+      const detail = (await (await req(path, account.token)).json()) as {
+        members: Person[];
+      };
+      const listed = (await (
+        await req(path + "/members", account.token)
+      ).json()) as Person[];
+      assert.ok(detail.members.length > 1 && listed.length > 1);
+      for (const person of [...detail.members, ...listed])
+        assert.equal(
+          "email" in person.membership.user,
+          seesAll || person.userId === account.user.id,
+        );
+    }
     assert.equal(
       (
         await req(
@@ -743,6 +765,219 @@ async function run() {
       await db.task.count({ where: { workspaceId: wid, projectId: p.id } }),
       0,
     );
+    // Purge needs the original creator AND current management authority.
+    const creator = await register(5);
+    const setCreatorRole = (role: "MANAGER" | "MEMBER" | "VIEWER") =>
+      db.membership.update({
+        where: {
+          userId_workspaceId: { userId: creator.user.id, workspaceId: wid },
+        },
+        data: { role },
+      });
+    await db.membership.create({
+      data: { workspaceId: wid, userId: creator.user.id, role: "MANAGER" },
+    });
+    const purgeState = async (
+      projectId: string,
+    ): Promise<{ status: number; canDelete?: boolean }> => {
+      const response = await req(`${projects}/${projectId}`, creator.token);
+      if (response.status !== 200) return { status: response.status };
+      const body = (await response.json()) as { canDelete: boolean };
+      return { status: 200, canDelete: body.canDelete };
+    };
+    const purgeAs = async (projectId: string, token: string) => {
+      const current = await db.project.findUniqueOrThrow({
+        where: { id: projectId },
+      });
+      return (
+        await req(`${projects}/${projectId}/purge`, token, {
+          version: current.version,
+          name: current.name,
+        })
+      ).status;
+    };
+    const createdResponse = await req(projects, creator.token, {
+      name: "Creator transferred",
+    });
+    assert.equal(createdResponse.status, 201);
+    const transferred = (await createdResponse.json()) as Project;
+    assert.equal(
+      (
+        await req(
+          `${projects}/${transferred.id}/transfer-ownership`,
+          creator.token,
+          { version: transferred.version, userId: member.user.id },
+        )
+      ).status,
+      201,
+    );
+    assert.equal(
+      (await purgeState(transferred.id)).canDelete,
+      true,
+      "A creator who is still a workspace manager keeps purge authority",
+    );
+    await setCreatorRole("MEMBER");
+    assert.equal(
+      (await purgeState(transferred.id)).canDelete,
+      false,
+      "Transferred ownership plus demotion removes purge authority",
+    );
+    assert.equal(await purgeAs(transferred.id, creator.token), 403);
+    assert.equal(await db.project.count({ where: { id: transferred.id } }), 1);
+    await setCreatorRole("MANAGER");
+    const ownedResponse = await req(projects, creator.token, {
+      name: "Creator owned",
+    });
+    assert.equal(ownedResponse.status, 201);
+    const owned = (await ownedResponse.json()) as Project;
+    await setCreatorRole("MEMBER");
+    assert.equal(
+      (await purgeState(owned.id)).canDelete,
+      true,
+      "A non-viewer project owner who created the project may purge it",
+    );
+    await setCreatorRole("VIEWER");
+    assert.equal((await purgeState(owned.id)).canDelete, false);
+    assert.equal(await purgeAs(owned.id, creator.token), 403);
+    assert.equal(await db.project.count({ where: { id: owned.id } }), 1);
+    await setCreatorRole("MEMBER");
+    assert.equal(await purgeAs(owned.id, creator.token), 201);
+    assert.equal(await db.project.count({ where: { id: owned.id } }), 0);
+    assert.equal(
+      await db.auditLog.count({
+        where: {
+          workspaceId: wid,
+          action: "project.deleted",
+          entityId: owned.id,
+        },
+      }),
+      1,
+    );
+    await db.membership.delete({
+      where: {
+        userId_workspaceId: { userId: creator.user.id, workspaceId: wid },
+      },
+    });
+    assert.equal((await purgeState(transferred.id)).status, 404);
+    assert.equal(await purgeAs(transferred.id, creator.token), 404);
+    assert.equal(await db.project.count({ where: { id: transferred.id } }), 1);
+    console.log(
+      "PASS: purge requires creator plus current authority across ownership transfer, demotion, viewer, membership removal and authorized deletion",
+    );
+    // Purge and demotion both lock the Workspace row first; force each queue order.
+    const racer = await register(6);
+    await db.membership.create({
+      data: { workspaceId: wid, userId: racer.user.id, role: "MANAGER" },
+    });
+    const lockWaiters = async () => {
+      const [row] = await db.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      return row!.n;
+    };
+    const queued = async (count: number) => {
+      for (let i = 0; i < 400; i++) {
+        if ((await lockWaiters()) >= count) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error(
+        `Expected ${count} requests waiting on the workspace lock`,
+      );
+    };
+    const race = async (
+      first: () => Promise<Response>,
+      second: () => Promise<Response>,
+    ) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let locked!: () => void;
+      const held = new Promise<void>((resolve) => (locked = resolve));
+      const holder = db.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = ${wid}::uuid FOR UPDATE`;
+          locked();
+          await gate;
+        },
+        { maxWait: 10000, timeout: 30000 },
+      );
+      try {
+        await held;
+        assert.equal(await lockWaiters(), 0);
+        const a = first();
+        await queued(1);
+        const b = second();
+        await queued(2);
+        release();
+        await holder;
+        return [(await a).status, (await b).status];
+      } finally {
+        release();
+        await holder.catch(() => undefined);
+      }
+    };
+    const racedProject = async (name: string) => {
+      await db.membership.update({
+        where: {
+          userId_workspaceId: { userId: racer.user.id, workspaceId: wid },
+        },
+        data: { role: "MANAGER" },
+      });
+      const created = await req(projects, racer.token, { name });
+      assert.equal(created.status, 201);
+      const p = (await created.json()) as Project;
+      const moved = await req(
+        `${projects}/${p.id}/transfer-ownership`,
+        racer.token,
+        { version: p.version, userId: member.user.id },
+      );
+      assert.equal(moved.status, 201);
+      return db.project.findUniqueOrThrow({ where: { id: p.id } });
+    };
+    const purgeRacer = (p: { id: string; version: number; name: string }) =>
+      req(`${projects}/${p.id}/purge`, racer.token, {
+        version: p.version,
+        name: p.name,
+      });
+    const demoteRacer = () =>
+      req(
+        `${root}/members/${racer.user.id}`,
+        owner.token,
+        { role: "MEMBER" },
+        "PATCH",
+      );
+    const racerRole = async () =>
+      (
+        await db.membership.findUniqueOrThrow({
+          where: {
+            userId_workspaceId: { userId: racer.user.id, workspaceId: wid },
+          },
+        })
+      ).role;
+    const purgeFirst = await racedProject("Race purge first");
+    assert.deepEqual(
+      await race(
+        () => purgeRacer(purgeFirst),
+        () => demoteRacer(),
+      ),
+      [201, 200],
+      "Purge queued before demotion still runs with manager authority",
+    );
+    assert.equal(await db.project.count({ where: { id: purgeFirst.id } }), 0);
+    assert.equal(await racerRole(), "MEMBER");
+    const demoteFirst = await racedProject("Race demotion first");
+    assert.deepEqual(
+      await race(
+        () => demoteRacer(),
+        () => purgeRacer(demoteFirst),
+      ),
+      [200, 403],
+      "Purge queued after demotion sees the committed MEMBER role",
+    );
+    assert.equal(await db.project.count({ where: { id: demoteFirst.id } }), 1);
+    assert.equal(await racerRole(), "MEMBER");
+    console.log(
+      "PASS: concurrent purge and demotion serialize on the workspace lock in both orders",
+    );
     let limited = false;
     for (let attempt = 0; attempt < 301; attempt++) {
       const response = await req(projects, owner.token);
@@ -761,6 +996,100 @@ async function run() {
       (await req(projects, manager.token)).status,
       200,
       "Another account on the same IP must have its own workspace budget",
+    );
+    // Readable URL slugs: filled by the insert trigger, kept on rename,
+    // unique per workspace (also under concurrent inserts), read-scoped.
+    const slugSpace = await db.workspace.create({
+      data: { name: "Lucky Seven's workspace" },
+    });
+    workspaces.push(slugSpace.id);
+    assert.match(slugSpace.slug, /^lucky-sevens-workspace(-\d+)?$/);
+    assert.match(
+      (await db.workspace.findUniqueOrThrow({ where: { id: wid } })).slug,
+      /^project-qa-0(-\d+)?$/,
+    );
+    for (const [p, role] of [
+      [owner, "OWNER"],
+      [member, "MEMBER"],
+    ] as const)
+      await db.membership.create({
+        data: { workspaceId: slugSpace.id, userId: p.user.id, role },
+      });
+    const slugProject = (
+      name: string,
+      visibility: "WORKSPACE" | "PRIVATE" = "WORKSPACE",
+    ) =>
+      db.project.create({
+        data: {
+          name,
+          visibility,
+          workspaceId: slugSpace.id,
+          ownerId: owner.user.id,
+        },
+      });
+    const slugged = [];
+    for (const name of [
+      "STG Final Acceptance",
+      "STG Final Acceptance",
+      "Dự án Đổi mới",
+      "!!!",
+      "x".repeat(80),
+      "x".repeat(80),
+    ])
+      slugged.push(await slugProject(name));
+    assert.deepEqual(
+      slugged.map((s) => s.slug),
+      [
+        "stg-final-acceptance",
+        "stg-final-acceptance-2",
+        "du-an-doi-moi",
+        "project",
+        "x".repeat(48),
+        "x".repeat(46) + "-2",
+      ],
+    );
+    const racing = await Promise.all([1, 2, 3].map(() => slugProject("Race")));
+    assert.deepEqual(racing.map((s) => s.slug).sort(), [
+      "race",
+      "race-2",
+      "race-3",
+    ]);
+    const hiddenSlug = await slugProject("Hidden plan", "PRIVATE");
+    assert.equal(
+      (
+        await db.project.update({
+          where: { id: slugged[0]!.id },
+          data: { name: "Renamed" },
+        })
+      ).slug,
+      "stg-final-acceptance",
+    );
+    const slugList = (token: string, id = slugSpace.id) =>
+      req(`/workspaces/${id}/projects/slugs`, token);
+    const ownerSlugs = (await (await slugList(owner.token)).json()) as {
+      id: string;
+      slug: string;
+    }[];
+    assert.equal(ownerSlugs.length, 10);
+    const memberSlugs = (await (await slugList(member.token)).json()) as {
+      id: string;
+    }[];
+    assert.equal(memberSlugs.length, 9);
+    assert.equal(
+      memberSlugs.some((s) => s.id === hiddenSlug.id),
+      false,
+    );
+    assert.equal((await slugList(outsider.token)).status, 404);
+    assert.equal((await slugList(owner.token, randomUUID())).status, 404);
+    const spaces = (await (await req("/workspaces", owner.token)).json()) as {
+      workspace: { id: string; slug: string };
+    }[];
+    assert.equal(
+      spaces.find((s) => s.workspace.id === slugSpace.id)?.workspace.slug,
+      slugSpace.slug,
+    );
+    console.log(
+      "PASS: readable slugs from the insert trigger (Vietnamese, duplicates, empty, length, concurrent inserts, rename-stable) and member-scoped slug lookup with uniform 404",
     );
     console.log(
       "PASS: creator-only permanent project deletion, assigned-owner/member/viewer denial, tenant isolation, exact name/version, replay denial, cascading tasks and attachments, durable storage outage cleanup",

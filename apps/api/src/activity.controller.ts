@@ -9,10 +9,18 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
+import { z } from "zod";
 import { input, pageQuery } from "./domain-input";
 import { AccessGuard, AuthRequest } from "./guards";
 import { PermissionService } from "./permission.service";
 import { PrismaService } from "./prisma.service";
+
+const movedChanges = z.object({ projectId: z.array(z.uuid()) });
+function movedProjects(item: { action: string; changes: unknown }) {
+  if (item.action !== "task.moved") return [];
+  const changes = movedChanges.safeParse(item.changes);
+  return changes.success ? changes.data.projectId : [];
+}
 
 @ApiTags("activity")
 @ApiBearerAuth()
@@ -84,9 +92,29 @@ export class TaskActivityController {
           select: { id: true, name: true },
         });
         const names = new Map(actors.map((actor) => [actor.id, actor.name]));
+        // A moved task keeps its history, but not access to its former projects.
+        const projects = await tx.project.findMany({
+          where: {
+            AND: [
+              this.policy.projectWhere(wid, r.user.id, membership.role),
+              { id: { in: items.flatMap((item) => movedProjects(item)) } },
+            ],
+          },
+          select: { id: true },
+        });
+        const visible = new Set(projects.map((row) => row.id));
         return {
           items: items.map((item) => ({
             ...item,
+            ...(item.action === "task.moved"
+              ? {
+                  changes: {
+                    projectId: movedProjects(item).map((id) =>
+                      visible.has(id) ? id : null,
+                    ),
+                  },
+                }
+              : {}),
             actorName:
               item.action === "recurrence.generated"
                 ? "TaskFlow"

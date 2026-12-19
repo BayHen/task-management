@@ -171,6 +171,7 @@ export async function api<T>(
   body?: unknown,
   retry = true,
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  headers?: Record<string, string>,
 ): Promise<T> {
   ensureCoordination();
   if (logoutPending && !publicAuth.has(path)) throw new LogoutPendingError();
@@ -187,6 +188,7 @@ export async function api<T>(
       method: method ?? (body === undefined ? "GET" : "POST"),
       credentials: "include",
       headers: {
+        ...headers,
         "Content-Type": "application/json",
         ...(sentToken ? { Authorization: "Bearer " + sentToken } : {}),
       },
@@ -209,7 +211,7 @@ export async function api<T>(
       (accessToken && accessToken !== sentToken) ||
       (await restore(true, sentToken));
     if (epoch !== authEpoch) throw new StaleAuthOperation();
-    if (restored) return api<T>(path, body, false, method);
+    if (restored) return api<T>(path, body, false, method, headers);
   }
   if (!response.ok) {
     if (response.status === 401 && !publicAuth.has(path)) resetAuth("expired");

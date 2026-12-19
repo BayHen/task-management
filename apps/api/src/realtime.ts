@@ -85,9 +85,13 @@ export function attachRealtime(app: INestApplication, env: Env) {
   server.on("connection", (socket) => {
     const identity = socket.data.identity as Identity;
     clients.set(socket, { identity });
+    let latest = 0;
     socket.on(
       "subscribe",
       async (value: unknown, reply?: (ok: boolean) => void) => {
+        const request = ++latest;
+        // A disconnect or newer subscribe during the await makes this result stale.
+        const current = () => socket.connected && request === latest;
         const input = value as Partial<Subscription> | null;
         const subscription =
           input &&
@@ -103,10 +107,11 @@ export function attachRealtime(app: INestApplication, env: Env) {
             : undefined;
         try {
           const ok = !!subscription && (await valid(identity, subscription));
+          if (!current()) return reply?.(false);
           clients.set(socket, { identity, ...(ok ? { subscription } : {}) });
           reply?.(ok);
         } catch {
-          clients.set(socket, { identity });
+          if (current()) clients.set(socket, { identity });
           reply?.(false);
         }
       },
@@ -149,7 +154,10 @@ export function attachRealtime(app: INestApplication, env: Env) {
             (sub.projectId && sub.projectId !== event.projectId)
           )
             continue;
-          if (!(await valid(state.identity, sub))) {
+          const ok = await valid(state.identity, sub);
+          // State replaced (newer subscribe) or removed (disconnect) while awaiting: skip it.
+          if (clients.get(socket) !== state) continue;
+          if (!ok) {
             clients.set(socket, { identity: state.identity });
             socket.emit("subscription-revoked");
             continue;
@@ -162,6 +170,7 @@ export function attachRealtime(app: INestApplication, env: Env) {
             }))
           )
             continue;
+          if (clients.get(socket) !== state) continue;
           const workflowStatusIds =
             event.changes &&
             typeof event.changes === "object" &&
@@ -173,7 +182,8 @@ export function attachRealtime(app: INestApplication, env: Env) {
             workspaceId: event.workspaceId,
             projectId: event.projectId,
             entityType: event.entityType,
-            entityId: event.entityId,
+            // Project-less events (a purged project) skip the visibility check, so omit the id.
+            ...(event.projectId ? { entityId: event.entityId } : {}),
             action: event.action,
             ...(event.action === "task.status_changed" &&
             Array.isArray(workflowStatusIds) &&
@@ -215,12 +225,16 @@ export function attachRealtime(app: INestApplication, env: Env) {
             }))
           )
             continue;
+          if (clients.get(socket) !== state) continue;
           socket.emit("notification", { id: item.id });
         }
       }
       for (const [id, at] of seen) if (at < now - 15000) seen.delete(id);
       for (const [socket, state] of clients)
-        if (!(await valid(state.identity, state.subscription)))
+        if (
+          !(await valid(state.identity, state.subscription)) &&
+          clients.get(socket) === state
+        )
           socket.disconnect(true);
     } catch {
       // Retry after transient database failures; clients reconcile on reconnect.

@@ -239,14 +239,19 @@ export function KanbanBoard({
   ) => void;
 }) {
   const dragged = useRef(false);
+  // The card as the user saw it when the drag began: a refresh during the drag
+  // must surface as a conflict, not silently overwrite the newer change.
+  const grabbed = useRef<TaskSummary | null>(null);
   const now = useDeadlineClock(
     tasks.map((task) => task.deadlineAt),
     tasks[0]?.workspaceId ?? "",
   );
   return (
     <DragDropProvider
-      onDragStart={() => {
+      onDragStart={(event) => {
         dragged.current = true;
+        grabbed.current =
+          tasks.find((item) => item.id === event.operation.source?.id) ?? null;
       }}
       sensors={[
         PointerSensor.configure({
@@ -277,11 +282,9 @@ export function KanbanBoard({
       ]}
       onDragEnd={(event) => {
         if (locked || event.canceled) return;
-        const { source, target } = event.operation;
-        const task = tasks.find(
-          (item) => item.id === source?.id && item.canEdit,
-        );
-        if (!task || !target || typeof target.id !== "string") return;
+        const { target } = event.operation;
+        const task = grabbed.current;
+        if (!task?.canEdit || !target || typeof target.id !== "string") return;
         const anchor = tasks.find((item) => "card:" + item.id === target.id);
         if (anchor?.id === task.id) return;
         const status = statuses.find(

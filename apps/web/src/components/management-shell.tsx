@@ -4,6 +4,8 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -50,9 +52,17 @@ import { CoreDialog, Field } from "./core-form";
 import { RecentItems } from "./recent-items";
 import { SidebarProjects } from "./sidebar-projects";
 import { profileText, AccountProfile, AccountPreferences } from "@/lib/profile";
+import {
+  RouteContext,
+  parseCanonicalRoute,
+  parseSlugRoute,
+  prettyPath,
+  useCanonicalPath,
+  useHref,
+} from "@/lib/route-path";
 export type Membership = {
   role: string;
-  workspace: { id: string; name: string };
+  workspace: { id: string; name: string; slug: string };
 };
 export type ManagementContext = {
   wid: string;
@@ -75,11 +85,15 @@ function QuickCreateTask({
   const { locale } = usePreferences();
   const ui = enterpriseText[locale];
   const router = useRouter();
+  const href = useHref();
   const client = useQueryClient();
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState(initialProject ?? "");
   const [busy, setBusy] = useState(false);
+  // Same retry key and same-render submit guard as the project create dialog.
+  const createKey = useRef<string | null>(null);
+  const pending = useRef(false);
   const [error, setError] = useState("");
   const projects = useQuery({
     queryKey: ["projects", wid, "create-task", search, page],
@@ -103,7 +117,9 @@ function QuickCreateTask({
         className="core-form"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (busy || !selected) return;
+          if (pending.current || !selected) return;
+          pending.current = true;
+          createKey.current ??= crypto.randomUUID();
           const form = new FormData(event.currentTarget);
           setBusy(true);
           setError("");
@@ -111,6 +127,9 @@ function QuickCreateTask({
             const created = await api<{ id: string }>(
               `/workspaces/${wid}/projects/${selected}/tasks`,
               { title: form.get("title"), priority: form.get("priority") },
+              true,
+              undefined,
+              { "Idempotency-Key": createKey.current },
             );
             await client.invalidateQueries({
               queryKey: ["tasks", wid, selected],
@@ -120,11 +139,15 @@ function QuickCreateTask({
             });
             onClose();
             router.push(
-              `/workspaces/${wid}/projects/${selected}/tasks/${created.id}`,
+              href(
+                `/workspaces/${wid}/projects/${selected}/tasks/${created.id}`,
+              ),
             );
           } catch (cause) {
+            // Keep the key on every failure: an earlier lost response may already have committed.
             setError(message(t, cause));
           } finally {
+            pending.current = false;
             setBusy(false);
           }
         }}
@@ -210,6 +233,7 @@ export function ApplicationFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   return pathname === "/dashboard" ||
     pathname.startsWith("/workspaces") ||
+    pathname.startsWith("/w/") ||
     pathname.startsWith("/profile") ? (
     <ApplicationShell>{children}</ApplicationShell>
   ) : (
@@ -227,7 +251,7 @@ export function ManagementShell({
   children: (context: ManagementContext) => ReactNode;
 }) {
   const context = useContext(ShellContext);
-  const pathname = usePathname();
+  const pathname = useCanonicalPath();
   if (!context)
     return (
       <ApplicationShell>
@@ -251,8 +275,9 @@ export function ManagementShell({
 function ApplicationShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const routeWorkspace = pathname.match(/^\/workspaces\/([^/]+)/)?.[1] ?? "";
-  const projectId = pathname.match(/\/projects\/([^/]+)/)?.[1];
+  const slugRoute = parseSlugRoute(pathname);
+  // Old id links (/workspaces/<id>/...) redirect to their slug path below.
+  const legacyRoute = parseCanonicalRoute(pathname);
   const [mobileOpen, setMobileOpen] = useState(false);
   useEffect(() => {
     if (!mobileOpen) return;
@@ -306,10 +331,6 @@ function ApplicationShell({ children }: { children: ReactNode }) {
     preferencesHydrated,
     () => false,
   );
-  useEffect(() => {
-    if (hydrated && routeWorkspace && routeWorkspace !== activeWorkspace)
-      setActiveWorkspace(routeWorkspace);
-  }, [hydrated, routeWorkspace, activeWorkspace, setActiveWorkspace]);
   const ui = enterpriseText[locale];
   const t = coreDictionary[locale];
   const [state, setState] = useState("loading");
@@ -345,6 +366,15 @@ function ApplicationShell({ children }: { children: ReactNode }) {
     queryFn: () => api<Membership[]>("/workspaces"),
     enabled: state === "ready",
   });
+  const routeWorkspace = slugRoute
+    ? (memberships.data?.find((m) => m.workspace.slug === slugRoute.workspace)
+        ?.workspace.id ?? "")
+    : (legacyRoute?.workspaceId ?? "");
+  const routeMissing = !!slugRoute && !!memberships.data && !routeWorkspace;
+  useEffect(() => {
+    if (hydrated && routeWorkspace && routeWorkspace !== activeWorkspace)
+      setActiveWorkspace(routeWorkspace);
+  }, [hydrated, routeWorkspace, activeWorkspace, setActiveWorkspace]);
   const me = useQuery({
     queryKey: ["me"],
     queryFn: () => api<{ id: string; name: string; email: string }>("/auth/me"),
@@ -406,6 +436,60 @@ function ApplicationShell({ children }: { children: ReactNode }) {
   const selected = memberships.data?.find(
     (m) => m.workspace.id === workspaceId,
   );
+  const projectSlugs = useQuery({
+    queryKey: ["projects", workspaceId, "slugs"],
+    queryFn: () =>
+      api<{ id: string; slug: string }[]>(
+        `/workspaces/${workspaceId}/projects/slugs`,
+      ),
+    enabled: !!selected,
+    staleTime: 60000,
+  });
+  const projectId = slugRoute?.project
+    ? projectSlugs.data?.find((p) => p.slug === slugRoute.project)?.id
+    : legacyRoute?.projectId;
+  const legacyProject = useQuery({
+    queryKey: ["project", workspaceId, legacyRoute?.projectId],
+    queryFn: () =>
+      api<Project>(
+        `/workspaces/${workspaceId}/projects/${legacyRoute?.projectId}`,
+      ),
+    enabled: !!selected && !!legacyRoute?.projectId,
+  });
+  const legacyTarget =
+    legacyRoute && selected
+      ? legacyRoute.projectId
+        ? legacyProject.data &&
+          `/w/${selected.workspace.slug}/p/${legacyProject.data.slug}${legacyRoute.rest}`
+        : `/w/${selected.workspace.slug}${legacyRoute.rest}`
+      : undefined;
+  useEffect(() => {
+    if (legacyTarget)
+      router.replace(
+        `${legacyTarget}${window.location.search}${window.location.hash}`,
+      );
+  }, [legacyTarget, router]);
+  const slugMaps = useMemo(
+    () => ({
+      workspaces: new Map(
+        memberships.data?.map((m) => [m.workspace.id, m.workspace.slug]),
+      ),
+      projects: new Map(projectSlugs.data?.map((p) => [p.id, p.slug])),
+      projectWorkspace: workspaceId,
+    }),
+    [memberships.data, projectSlugs.data, workspaceId],
+  );
+  const canonical =
+    slugRoute && routeWorkspace
+      ? `/workspaces/${routeWorkspace}${projectId ? `/projects/${projectId}` : ""}${slugRoute.rest}`
+      : pathname;
+  const route = useMemo(
+    () => ({
+      canonical,
+      href: (path: string) => prettyPath(path, slugMaps),
+    }),
+    [canonical, slugMaps],
+  );
   function closeNavigation() {
     setMobileOpen(false);
   }
@@ -417,376 +501,395 @@ function ApplicationShell({ children }: { children: ReactNode }) {
       setState("logout");
     }
   }
+  const href = route.href;
   return (
-    <div
-      className={`management-layout enterprise-shell ${collapsed ? "nav-collapsed" : ""} ${mobileOpen ? "nav-open" : ""}`}
-    >
-      <a href="#management-main" className="skip-link">
-        {t.overview}
-      </a>
-      {mobileOpen && (
-        <button
-          className="nav-backdrop"
-          aria-label={ui.close}
-          onClick={closeNavigation}
-        />
-      )}
-      <aside
-        className="management-nav"
-        id="application-navigation"
-        aria-label={ui.navigation}
-        role={mobileOpen ? "dialog" : undefined}
-        aria-modal={mobileOpen ? true : undefined}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") closeNavigation();
-        }}
+    <RouteContext.Provider value={route}>
+      <div
+        className={`management-layout enterprise-shell ${collapsed ? "nav-collapsed" : ""} ${mobileOpen ? "nav-open" : ""}`}
       >
-        <Link className="brand" href="/dashboard" aria-label="TaskFlow">
-          <Layers aria-hidden size={24} />
-          <span className="nav-label">TaskFlow</span>
-          <span className="brand-period">.</span>
-        </Link>
-        <Button
-          className="mobile-nav-close"
-          variant="ghost"
-          size="icon"
-          aria-label={ui.close}
-          onClick={closeNavigation}
+        <a href="#management-main" className="skip-link">
+          {t.overview}
+        </a>
+        {mobileOpen && (
+          <button
+            className="nav-backdrop"
+            aria-label={ui.close}
+            onClick={closeNavigation}
+          />
+        )}
+        <aside
+          className="management-nav"
+          id="application-navigation"
+          aria-label={ui.navigation}
+          role={mobileOpen ? "dialog" : undefined}
+          aria-modal={mobileOpen ? true : undefined}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") closeNavigation();
+          }}
         >
-          <X size={18} />
-        </Button>
-        <label className="workspace-picker">
-          <span>{t.workspaces}</span>
-          <select
-            aria-label={t.workspaces}
-            value={selected?.workspace.id ?? ""}
-            onChange={(e) => {
-              setActiveWorkspace(e.target.value);
-              closeNavigation();
-              if (pathname !== "/dashboard")
-                router.push(
-                  e.target.value
-                    ? `/workspaces/${e.target.value}/settings`
-                    : "/workspaces",
-                );
-            }}
-          >
-            <option value="">{t.workspaces}</option>
-            {memberships.data?.map((m) => (
-              <option key={m.workspace.id} value={m.workspace.id}>
-                {m.workspace.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <nav aria-label={ui.navigation} onClick={closeNavigation}>
-          {selected && me.data && (
-            <RecentItems
-              key={`${me.data.id}:${workspaceId}`}
-              wid={workspaceId}
-              userId={me.data.id}
-            />
-          )}
-          <Link
-            href="/dashboard"
-            title={t.overview}
-            aria-current={pathname === "/dashboard" ? "page" : undefined}
-          >
-            <LayoutDashboard size={18} />
-            <span className="nav-label">{t.overview}</span>
+          <Link className="brand" href="/dashboard" aria-label="TaskFlow">
+            <Layers aria-hidden size={24} />
+            <span className="nav-label">TaskFlow</span>
+            <span className="brand-period">.</span>
           </Link>
-          <Link
-            href="/workspaces"
-            title={t.workspaces}
-            aria-current={pathname === "/workspaces" ? "page" : undefined}
+          <Button
+            className="mobile-nav-close"
+            variant="ghost"
+            size="icon"
+            aria-label={ui.close}
+            onClick={closeNavigation}
           >
-            <Users size={18} />
-            <span className="nav-label">{t.workspaces}</span>
-          </Link>
-          {selected && (
-            <>
-              {me.data && (
-                <SidebarProjects
-                  key={`${me.data.id}:${workspaceId}`}
-                  wid={workspaceId}
-                  userId={me.data.id}
-                  collapsed={collapsed && !mobileOpen}
-                  onNavigate={closeNavigation}
-                />
-              )}
-              <Link
-                href={`/workspaces/${workspaceId}/my-tasks`}
-                title={t.myTasks}
-                aria-current={
-                  pathname.includes("/my-tasks") ? "page" : undefined
-                }
-              >
-                <ListTodo size={18} />
-                <span className="nav-label">{t.myTasks}</span>
-              </Link>
-              <button
-                type="button"
-                title={ui.inbox}
-                onClick={() => setNotificationsOpen(true)}
-              >
-                <Inbox size={18} />
-                <span className="nav-label">{ui.inbox}</span>
-              </button>
-              <Link href="/dashboard#analytics" title={ui.analytics}>
-                <BarChart3 size={18} />
-                <span className="nav-label">{ui.analytics}</span>
-              </Link>
-              {(selected.role === "OWNER" || selected.role === "MANAGER") && (
-                <Link href="/dashboard#workload" title={ui.workload}>
-                  <ChartNoAxesCombined size={18} />
-                  <span className="nav-label">{ui.workload}</span>
-                </Link>
-              )}
-              <Link
-                href={`/workspaces/${workspaceId}/reports`}
-                aria-label={t.reports}
-                aria-current={
-                  pathname.endsWith("/reports") ? "page" : undefined
-                }
-              >
-                <ListTodo size={18} />
-                <span className="nav-label">{t.reports}</span>
-              </Link>
-              <Link
-                href={`/workspaces/${workspaceId}/settings`}
-                aria-label={t.settings}
-                aria-current={
-                  pathname.endsWith("/settings") ? "page" : undefined
-                }
-              >
-                <Settings size={18} />
-                <span className="nav-label">{t.settings}</span>
-              </Link>
-            </>
-          )}
-        </nav>
-        <div className="management-account">
-          <div className="nav-user">
-            <Avatar
-              name={me.data?.name ?? "TaskFlow"}
-              userId={me.data?.id}
-              own
-            />
-            <span className="nav-label">{me.data?.name}</span>
-          </div>
-          <Button variant="ghost" onClick={signOut} aria-label={t.logout}>
-            <LogOut size={16} />
-            <span className="nav-label">{t.logout}</span>
+            <X size={18} />
           </Button>
-        </div>
-      </aside>
-      <div className="management-frame">
-        <header className="management-topbar">
-          <div className="shell-location">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="desktop-nav-toggle"
-              aria-label={collapsed ? ui.expand : ui.collapse}
-              aria-expanded={!collapsed}
-              aria-controls="application-navigation"
-              onClick={toggleSidebar}
+          <label className="workspace-picker">
+            <span>{t.workspaces}</span>
+            <select
+              aria-label={t.workspaces}
+              value={selected?.workspace.id ?? ""}
+              onChange={(e) => {
+                setActiveWorkspace(e.target.value);
+                closeNavigation();
+                if (pathname !== "/dashboard")
+                  router.push(
+                    e.target.value
+                      ? href(`/workspaces/${e.target.value}/settings`)
+                      : "/workspaces",
+                  );
+              }}
             >
-              {collapsed ? (
-                <PanelLeftOpen size={18} />
-              ) : (
-                <PanelLeftClose size={18} />
-              )}
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="mobile-nav-toggle"
-              aria-label={mobileOpen ? ui.close : ui.navigation}
-              aria-expanded={mobileOpen}
-              aria-controls="application-navigation"
-              onClick={() => setMobileOpen(!mobileOpen)}
-            >
-              {mobileOpen ? <X size={18} /> : <Menu size={18} />}
-            </Button>
-            <span className="shell-workspace-name">
-              {selected?.workspace.name ?? "TaskFlow"}
-            </span>
-          </div>
-          <div>
-            {selected && (
-              <GlobalSearch
-                key={workspaceId}
+              <option value="">{t.workspaces}</option>
+              {memberships.data?.map((m) => (
+                <option key={m.workspace.id} value={m.workspace.id}>
+                  {m.workspace.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <nav aria-label={ui.navigation} onClick={closeNavigation}>
+            {selected && me.data && (
+              <RecentItems
+                key={`${me.data.id}:${workspaceId}`}
                 wid={workspaceId}
-                locale={locale}
+                userId={me.data.id}
               />
             )}
-            {selected && selected.role !== "VIEWER" && (
-              <Button
-                className="shell-create"
-                aria-label={t.newTask}
-                onClick={() => setCreating(true)}
-              >
-                <Plus size={16} />
-                <span>{t.newTask}</span>
-              </Button>
-            )}
-            {state === "ready" && selected && (
-              <RealtimeBridge workspaceId={workspaceId} locale={locale} />
-            )}
-            {state === "ready" && selected && (
-              <NotificationCenter
-                open={notificationsOpen}
-                onOpenChange={setNotificationsOpen}
-                workspaceId={workspaceId}
-                t={t}
-                locale={locale}
-              />
-            )}
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t.language}
-              disabled={savingPreference}
-              onClick={() => {
-                const next = locale === "vi" ? "en" : "vi";
-                setLocale(next);
-                void saveHeaderPreference({ locale: next });
-              }}
+            <Link
+              href="/dashboard"
+              title={t.overview}
+              aria-current={pathname === "/dashboard" ? "page" : undefined}
             >
-              <Globe size={18} />
-            </Button>
-            <details
-              className="account-menu"
-              onClick={(event) => {
-                if (
-                  event.target instanceof Element &&
-                  event.target.closest("a")
-                )
-                  event.currentTarget.open = false;
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector("summary")?.focus();
-                }
-              }}
-              onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget))
-                  event.currentTarget.open = false;
-              }}
+              <LayoutDashboard size={18} />
+              <span className="nav-label">{t.overview}</span>
+            </Link>
+            <Link
+              href="/workspaces"
+              title={t.workspaces}
+              aria-current={pathname === "/workspaces" ? "page" : undefined}
             >
-              <summary aria-label={ui.account}>
-                <Avatar
-                  name={me.data?.name ?? "TaskFlow"}
-                  userId={me.data?.id}
-                  own
-                />
-              </summary>
-              <div>
-                <strong>{me.data?.name}</strong>
-                <small>{me.data?.email}</small>
-                {profile.data && (
-                  <small>
-                    {profileText[locale][profile.data.profile.availability]}
-                  </small>
+              <Users size={18} />
+              <span className="nav-label">{t.workspaces}</span>
+            </Link>
+            {selected && (
+              <>
+                {me.data && (
+                  <SidebarProjects
+                    key={`${me.data.id}:${workspaceId}`}
+                    wid={workspaceId}
+                    userId={me.data.id}
+                    collapsed={collapsed && !mobileOpen}
+                    onNavigate={closeNavigation}
+                  />
                 )}
-                <Link href="/profile">{profileText[locale].profile}</Link>
-                <Link href="/profile/settings">
-                  {profileText[locale].settings}
+                <Link
+                  href={href(`/workspaces/${workspaceId}/my-tasks`)}
+                  title={t.myTasks}
+                  aria-current={
+                    pathname.includes("/my-tasks") ? "page" : undefined
+                  }
+                >
+                  <ListTodo size={18} />
+                  <span className="nav-label">{t.myTasks}</span>
                 </Link>
-                <Link href="/profile/preferences">
-                  {profileText[locale].preferences}
+                <button
+                  type="button"
+                  title={ui.inbox}
+                  onClick={() => setNotificationsOpen(true)}
+                >
+                  <Inbox size={18} />
+                  <span className="nav-label">{ui.inbox}</span>
+                </button>
+                <Link href="/dashboard#analytics" title={ui.analytics}>
+                  <BarChart3 size={18} />
+                  <span className="nav-label">{ui.analytics}</span>
                 </Link>
-                <Link href="/profile/appearance">
-                  {profileText[locale].appearance}
-                </Link>
-                <Link href="/profile/security">
-                  {profileText[locale].security}
-                </Link>
-                {selected && (
-                  <Link href={`/workspaces/${workspaceId}/settings`}>
-                    {t.settings}
+                {(selected.role === "OWNER" || selected.role === "MANAGER") && (
+                  <Link href="/dashboard#workload" title={ui.workload}>
+                    <ChartNoAxesCombined size={18} />
+                    <span className="nav-label">{ui.workload}</span>
                   </Link>
                 )}
-                <button type="button" onClick={signOut}>
-                  {t.logout}
-                </button>
-              </div>
-            </details>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t.theme}
-              disabled={savingPreference}
-              onClick={() => {
-                const theme = dark ? "light" : "dark";
-                toggleTheme();
-                void saveHeaderPreference({ theme });
-              }}
-            >
-              {dark ? <Sun size={18} /> : <Moon size={18} />}
+                <Link
+                  href={href(`/workspaces/${workspaceId}/reports`)}
+                  aria-label={t.reports}
+                  aria-current={
+                    pathname.endsWith("/reports") ? "page" : undefined
+                  }
+                >
+                  <ListTodo size={18} />
+                  <span className="nav-label">{t.reports}</span>
+                </Link>
+                <Link
+                  href={href(`/workspaces/${workspaceId}/settings`)}
+                  aria-label={t.settings}
+                  aria-current={
+                    pathname.endsWith("/settings") ? "page" : undefined
+                  }
+                >
+                  <Settings size={18} />
+                  <span className="nav-label">{t.settings}</span>
+                </Link>
+              </>
+            )}
+          </nav>
+          <div className="management-account">
+            <div className="nav-user">
+              <Avatar
+                name={me.data?.name ?? "TaskFlow"}
+                userId={me.data?.id}
+                own
+              />
+              <span className="nav-label">{me.data?.name}</span>
+            </div>
+            <Button variant="ghost" onClick={signOut} aria-label={t.logout}>
+              <LogOut size={16} />
+              <span className="nav-label">{t.logout}</span>
             </Button>
           </div>
-        </header>
-        <main id="management-main" className="management-main">
-          {preferenceError && <p role="alert">{preferenceError}</p>}
-          <Breadcrumbs
-            items={[
-              { label: ui.workspace, href: "/workspaces" },
-              { label: selected?.workspace.name ?? "TaskFlow" },
-            ]}
-          />
-          {state === "logout" ? (
-            <div role="alert">
-              {t.pendingLogout}
-              <Button onClick={signOut}>{t.retry}</Button>
-            </div>
-          ) : state === "error" ? (
-            <div role="alert">
-              {t.sessionUnavailable}
-              <Button onClick={() => setAttempt((v) => v + 1)}>
-                {t.retry}
-              </Button>
-            </div>
-          ) : state !== "ready" || memberships.isPending || me.isPending ? (
-            <Skeleton label={t.loading} />
-          ) : memberships.error || me.error ? (
-            <div role="alert">
-              {t.error}
+        </aside>
+        <div className="management-frame">
+          <header className="management-topbar">
+            <div className="shell-location">
               <Button
+                variant="ghost"
+                size="icon"
+                className="desktop-nav-toggle"
+                aria-label={collapsed ? ui.expand : ui.collapse}
+                aria-expanded={!collapsed}
+                aria-controls="application-navigation"
+                onClick={toggleSidebar}
+              >
+                {collapsed ? (
+                  <PanelLeftOpen size={18} />
+                ) : (
+                  <PanelLeftClose size={18} />
+                )}
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="mobile-nav-toggle"
+                aria-label={mobileOpen ? ui.close : ui.navigation}
+                aria-expanded={mobileOpen}
+                aria-controls="application-navigation"
+                onClick={() => setMobileOpen(!mobileOpen)}
+              >
+                {mobileOpen ? <X size={18} /> : <Menu size={18} />}
+              </Button>
+              <span className="shell-workspace-name">
+                {selected?.workspace.name ?? "TaskFlow"}
+              </span>
+            </div>
+            <div>
+              {selected && (
+                <GlobalSearch
+                  key={workspaceId}
+                  wid={workspaceId}
+                  locale={locale}
+                />
+              )}
+              {selected && selected.role !== "VIEWER" && (
+                <Button
+                  className="shell-create"
+                  aria-label={t.newTask}
+                  onClick={() => setCreating(true)}
+                >
+                  <Plus size={16} />
+                  <span>{t.newTask}</span>
+                </Button>
+              )}
+              {state === "ready" && selected && (
+                <RealtimeBridge workspaceId={workspaceId} locale={locale} />
+              )}
+              {state === "ready" && selected && (
+                <NotificationCenter
+                  open={notificationsOpen}
+                  onOpenChange={setNotificationsOpen}
+                  workspaceId={workspaceId}
+                  t={t}
+                  locale={locale}
+                />
+              )}
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={t.language}
+                disabled={savingPreference}
                 onClick={() => {
-                  void memberships.refetch();
-                  void me.refetch();
+                  const next = locale === "vi" ? "en" : "vi";
+                  setLocale(next);
+                  void saveHeaderPreference({ locale: next });
                 }}
               >
-                {t.retry}
+                <Globe size={18} />
+              </Button>
+              <details
+                className="account-menu"
+                onClick={(event) => {
+                  if (
+                    event.target instanceof Element &&
+                    event.target.closest("a")
+                  )
+                    event.currentTarget.open = false;
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.currentTarget.open = false;
+                    event.currentTarget.querySelector("summary")?.focus();
+                  }
+                }}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget))
+                    event.currentTarget.open = false;
+                }}
+              >
+                <summary aria-label={ui.account}>
+                  <Avatar
+                    name={me.data?.name ?? "TaskFlow"}
+                    userId={me.data?.id}
+                    own
+                  />
+                </summary>
+                <div>
+                  <strong>{me.data?.name}</strong>
+                  <small>{me.data?.email}</small>
+                  {profile.data && (
+                    <small>
+                      {profileText[locale][profile.data.profile.availability]}
+                    </small>
+                  )}
+                  <Link href="/profile">{profileText[locale].profile}</Link>
+                  <Link href="/profile/settings">
+                    {profileText[locale].settings}
+                  </Link>
+                  <Link href="/profile/preferences">
+                    {profileText[locale].preferences}
+                  </Link>
+                  <Link href="/profile/appearance">
+                    {profileText[locale].appearance}
+                  </Link>
+                  <Link href="/profile/security">
+                    {profileText[locale].security}
+                  </Link>
+                  {selected && (
+                    <Link href={href(`/workspaces/${workspaceId}/settings`)}>
+                      {t.settings}
+                    </Link>
+                  )}
+                  <button type="button" onClick={signOut}>
+                    {t.logout}
+                  </button>
+                </div>
+              </details>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={t.theme}
+                disabled={savingPreference}
+                onClick={() => {
+                  const theme = dark ? "light" : "dark";
+                  toggleTheme();
+                  void saveHeaderPreference({ theme });
+                }}
+              >
+                {dark ? <Sun size={18} /> : <Moon size={18} />}
               </Button>
             </div>
-          ) : workspaceId && !selected ? (
-            <p role="alert">{t.missing}</p>
-          ) : (
-            <ShellContext.Provider
-              value={{
-                wid: workspaceId,
-                role: selected?.role ?? "",
-                userId: me.data!.id,
-                t,
-              }}
-            >
-              {children}
-            </ShellContext.Provider>
-          )}
-        </main>
+          </header>
+          <main id="management-main" className="management-main">
+            {preferenceError && <p role="alert">{preferenceError}</p>}
+            <Breadcrumbs
+              items={[
+                { label: ui.workspace, href: "/workspaces" },
+                { label: selected?.workspace.name ?? "TaskFlow" },
+              ]}
+            />
+            {state === "logout" ? (
+              <div role="alert">
+                {t.pendingLogout}
+                <Button onClick={signOut}>{t.retry}</Button>
+              </div>
+            ) : state === "error" ? (
+              <div role="alert">
+                {t.sessionUnavailable}
+                <Button onClick={() => setAttempt((v) => v + 1)}>
+                  {t.retry}
+                </Button>
+              </div>
+            ) : state !== "ready" || memberships.isPending || me.isPending ? (
+              <Skeleton label={t.loading} />
+            ) : memberships.error || me.error ? (
+              <div role="alert">
+                {t.error}
+                <Button
+                  onClick={() => {
+                    void memberships.refetch();
+                    void me.refetch();
+                  }}
+                >
+                  {t.retry}
+                </Button>
+              </div>
+            ) : routeMissing || (workspaceId && !selected) ? (
+              <p role="alert">{t.missing}</p>
+            ) : slugRoute?.project && !projectId ? (
+              projectSlugs.isFetching ? (
+                <Skeleton label={t.loading} />
+              ) : (
+                <p role="alert">
+                  {projectSlugs.error
+                    ? message(t, projectSlugs.error)
+                    : t.missing}
+                </p>
+              )
+            ) : legacyRoute ? (
+              legacyProject.error ? (
+                <p role="alert">{message(t, legacyProject.error)}</p>
+              ) : (
+                <Skeleton label={t.loading} />
+              )
+            ) : (
+              <ShellContext.Provider
+                value={{
+                  wid: workspaceId,
+                  role: selected?.role ?? "",
+                  userId: me.data!.id,
+                  t,
+                }}
+              >
+                {children}
+              </ShellContext.Provider>
+            )}
+          </main>
+        </div>
+        {creating && selected && (
+          <QuickCreateTask
+            wid={workspaceId}
+            initialProject={projectId}
+            t={t}
+            onClose={() => setCreating(false)}
+          />
+        )}
       </div>
-      {creating && selected && (
-        <QuickCreateTask
-          wid={workspaceId}
-          initialProject={projectId}
-          t={t}
-          onClose={() => setCreating(false)}
-        />
-      )}
-    </div>
+    </RouteContext.Provider>
   );
 }

@@ -1,12 +1,13 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
 } from "@nestjs/common";
 import { z } from "zod";
-import { input } from "./domain-input";
+import { input, version } from "./domain-input";
 import { PermissionService } from "./permission.service";
 import { PrismaService } from "./prisma.service";
 import { queueDeadlineNotice, queueNotification } from "./notification.service";
@@ -18,6 +19,7 @@ import {
 
 const rule = z
   .object({
+    version,
     unit: z.enum(["DAILY", "WEEKLY", "MONTHLY"]),
     interval: z.number().int().min(1).max(365),
     timezone: z.enum(["Asia/Ho_Chi_Minh", "UTC"]),
@@ -109,10 +111,13 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
       where: { id: tid, workspaceId: wid, projectId: pid, deletedAt: null },
     });
     if (!task) throw new NotFoundException();
+    // Read after the task: a save in between yields an old version, so the
+    // client gets a conflict instead of overwriting a schedule it never saw.
     const recurrence = await this.db.taskRecurrence.findUnique({
       where: { sourceTaskId: tid },
     });
     return {
+      version: task.version,
       item: recurrence
         ? {
             ...recurrence,
@@ -139,6 +144,12 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
         where: { id: tid, workspaceId: wid, projectId: pid, deletedAt: null },
       });
       if (!task) throw new NotFoundException();
+      if (task.version !== data.version)
+        throw new ConflictException("Version conflict");
+      await tx.task.update({
+        where: { id: tid, workspaceId: wid, projectId: pid },
+        data: { version: { increment: 1 } },
+      });
       const saved = await tx.taskRecurrence.upsert({
         where: { sourceTaskId: tid },
         create: {
@@ -193,9 +204,33 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
         where: { sourceTaskId: tid },
       });
       if (!recurrence) throw new NotFoundException();
+      // A schedule form opened before this change must not silently undo it.
+      await tx.task.update({
+        where: { id: tid, workspaceId: wid, projectId: pid },
+        data: { version: { increment: 1 } },
+      });
+      // Owner decision: resuming skips dates missed while paused instead of back-filling them.
+      let nextDate = recurrence.nextDate.toISOString().slice(0, 10);
+      const today = localDate(
+        new Date(),
+        recurrence.timezone as "UTC" | "Asia/Ho_Chi_Minh",
+      );
+      // Only a real resume skips; an active rule keeps its downtime backlog.
+      if (!paused && recurrence.pausedAt)
+        while (nextDate < today)
+          nextDate = nextRecurrenceDate(
+            nextDate,
+            recurrence.unit as "DAILY" | "WEEKLY" | "MONTHLY",
+            recurrence.interval,
+            recurrence.anchorDate.getUTCDate(),
+          );
       const saved = await tx.taskRecurrence.update({
         where: { id: recurrence.id },
-        data: { pausedAt: paused ? new Date() : null, lastError: null },
+        data: {
+          pausedAt: paused ? new Date() : null,
+          lastError: null,
+          nextDate: dateOnly(nextDate),
+        },
       });
       await tx.auditLog.create({
         data: {
@@ -219,6 +254,11 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
         where: {
           pausedAt: null,
           nextDate: { lte: new Date(now.getTime() + 86400000) },
+          // Ended series stay out, else they fill the batch and starve active rules.
+          OR: [
+            { endDate: null },
+            { nextDate: { lte: this.db.taskRecurrence.fields.endDate } },
+          ],
         },
         select: { id: true },
         take: 100,
@@ -228,6 +268,21 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
         try {
           await this.db.$transaction(
             async (tx) => {
+              const scope = await tx.taskRecurrence.findUnique({
+                where: { id: candidate.id },
+                select: {
+                  sourceTask: {
+                    select: { workspaceId: true, projectId: true },
+                  },
+                },
+              });
+              if (!scope) return;
+              // Same order as user writes (workspace, project, then rule) to avoid deadlocks.
+              await this.policy.lockProject(
+                tx,
+                scope.sourceTask.workspaceId,
+                scope.sourceTask.projectId,
+              );
               const locked = await tx.$queryRaw<
                 { id: string }[]
               >`SELECT id FROM "TaskRecurrence" WHERE id=${candidate.id}::uuid FOR UPDATE SKIP LOCKED`;
@@ -238,6 +293,11 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
                   sourceTask: { include: { assignees: true, project: true } },
                 },
               });
+              // The source moved before the lock was taken; the next tick retries.
+              if (
+                recurrence.sourceTask.projectId !== scope.sourceTask.projectId
+              )
+                return;
               for (let i = 0; i < 30 && !recurrence.pausedAt; i++) {
                 const day = recurrence.nextDate.toISOString().slice(0, 10);
                 if (
@@ -299,9 +359,22 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
                       projectId: source.projectId,
                       workspaceId: source.workspaceId,
                       workflowStatusId: workflow.id,
+                      deletedAt: null,
                     },
                     _max: { position: true },
                   });
+                  // Same gap as TaskService.position, so later reorders rarely rebalance.
+                  const position = (last._max.position ?? 0) + 1024;
+                  if (position > 2147483647) {
+                    await tx.taskRecurrence.update({
+                      where: { id: recurrence.id },
+                      data: {
+                        pausedAt: now,
+                        lastError: "Ordering capacity reached",
+                      },
+                    });
+                    break;
+                  }
                   // Resolve the occurrence's own deadline from its own creation instant;
                   // never copy the source task's absolute deadlineAt.
                   // Timed sources are laid out on the Asia/Ho_Chi_Minh scheduling calendar the
@@ -347,7 +420,7 @@ export class RecurrenceService implements OnModuleInit, OnModuleDestroy {
                       workflowStatusId: workflow.id,
                       createdById: source.createdById,
                       deadlineAt: effectiveDeadline(schedule),
-                      position: (last._max.position ?? 0) + 1,
+                      position,
                     },
                   });
                   await tx.taskAssignee.createMany({

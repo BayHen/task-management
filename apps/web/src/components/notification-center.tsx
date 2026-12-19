@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -47,6 +48,7 @@ export function NotificationCenter({
   onOpenChange?: (open: boolean) => void;
 }) {
   const router = useRouter();
+  const toHref = useHref();
   const client = useQueryClient();
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
@@ -87,11 +89,15 @@ export function NotificationCenter({
     setOpen(false);
     if (item.projectId && item.taskId)
       router.push(
-        `/workspaces/${workspaceId}/projects/${item.projectId}/tasks/${item.taskId}`,
+        toHref(
+          `/workspaces/${workspaceId}/projects/${item.projectId}/tasks/${item.taskId}`,
+        ),
       );
     else if (item.projectId)
-      router.push(`/workspaces/${workspaceId}/projects/${item.projectId}`);
-    else router.push(`/workspaces/${workspaceId}/settings`);
+      router.push(
+        toHref(`/workspaces/${workspaceId}/projects/${item.projectId}`),
+      );
+    else router.push(toHref(`/workspaces/${workspaceId}/settings`));
   }
   async function setPreference(change: Partial<Preference>) {
     try {

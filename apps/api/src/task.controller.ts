@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -33,8 +34,9 @@ export class TaskController {
     @Param("wid", new ParseUUIDPipe()) w: string,
     @Param("pid", new ParseUUIDPipe()) p: string,
     @Body() b: unknown,
+    @Headers("idempotency-key") key?: string,
   ) {
-    return this.service.create(w, p, r.user.id, b);
+    return this.service.create(w, p, r.user.id, b, key);
   }
   @Post("bulk") bulk(
     @Req() r: AuthRequest,

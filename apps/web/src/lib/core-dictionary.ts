@@ -213,6 +213,13 @@ export const coreDictionary = {
     manual: "Copy link manually",
     resend: "Email with Resend",
     copyHelp: "Copy this link now; it will not be shown again.",
+    inviteByLink: "Add / create invite link",
+    inviteByEmail: "Send email invitation",
+    inviteToProjectHelp:
+      "Enter an email. Workspace members are added right away; others get an invitation that adds them to the workspace and this project.",
+    copyLink: "Copy link",
+    emailOrName: "Email or member name",
+    copied: "Copied",
     emailDelivered: "Email delivered",
     emailQueued: "Email queued",
     emailDelayed: "Email delivery delayed",
@@ -291,6 +298,14 @@ export const coreDictionary = {
     readOnly: "Read-only",
     versionConflict:
       "This item was changed by someone else. Reload before saving.",
+    itemChanged: "This item has just been updated.",
+    taskChanged:
+      "This task has just been updated. Its current status is “{status}”.",
+    bulkChanged: "Just updated: {titles}.",
+    bulkUnavailable:
+      "{n} selected tasks can no longer be edited and were removed from the selection.",
+    draftKept:
+      "Your input is kept. Save again to overwrite the newer version, or cancel to view it.",
     reload: "Reload",
     taskCount: "Tasks",
     allProjects: "All projects",
@@ -525,6 +540,13 @@ export const coreDictionary = {
     manual: "Sao chép liên kết thủ công",
     resend: "Gửi email qua Resend",
     copyHelp: "Sao chép liên kết ngay; liên kết sẽ không được hiển thị lại.",
+    inviteByLink: "Thêm / tạo liên kết mời",
+    inviteByEmail: "Gửi lời mời qua email",
+    inviteToProjectHelp:
+      "Nhập email. Thành viên không gian làm việc được thêm ngay; người khác nhận lời mời vào không gian làm việc và dự án này.",
+    copyLink: "Sao chép liên kết",
+    emailOrName: "Email hoặc tên thành viên",
+    copied: "Đã sao chép",
     emailDelivered: "Đã giao email",
     emailQueued: "Đang chờ gửi email",
     emailDelayed: "Email đang bị trì hoãn",
@@ -604,6 +626,14 @@ export const coreDictionary = {
     readOnly: "Chỉ đọc",
     versionConflict:
       "Nội dung đã được người khác cập nhật. Tải lại trước khi lưu.",
+    itemChanged: "Nội dung vừa được cập nhật.",
+    taskChanged:
+      "Công việc vừa được cập nhật. Trạng thái hiện tại: “{status}”.",
+    bulkChanged: "Vừa được cập nhật: {titles}.",
+    bulkUnavailable:
+      "{n} công việc đã chọn không còn sửa được và đã bị bỏ khỏi lựa chọn.",
+    draftKept:
+      "Phần bạn nhập vẫn được giữ. Lưu lần nữa để ghi đè bản mới, hoặc hủy để xem bản mới.",
     reload: "Tải lại",
     taskCount: "Công việc",
     allProjects: "Tất cả dự án",

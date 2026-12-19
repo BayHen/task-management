@@ -104,6 +104,8 @@ model GoogleLoginChallenge {
 model Workspace {
   id          String       @id @default(uuid()) @db.Uuid
   name        String
+  /// Filled by the "slug_fill" trigger on insert; never changes after.
+  slug        String       @unique @default("") @db.VarChar(64)
   description String       @default("")
   createdAt   DateTime     @default(now())
   memberships Membership[]
@@ -127,6 +129,7 @@ model Membership {
   projectMembers ProjectMember[]
   savedTaskViews SavedTaskView[]
   taskViewPreference TaskViewPreference?
+  taskCreateRequests TaskCreateRequest[]
 
   @@id([userId, workspaceId])
   @@index([workspaceId])
@@ -176,6 +179,8 @@ model Project {
   id           String              @id @default(uuid()) @db.Uuid
   workspaceId  String              @db.Uuid
   name         String
+  /// Filled by the "slug_fill" trigger on insert; never changes after.
+  slug         String              @default("") @db.VarChar(64)
   description  String              @default("")
   ownerId      String              @db.Uuid
   status       ProjectStatus       @default(PLANNED)
@@ -195,8 +200,10 @@ model Project {
   auditLogs    AuditLog[]
   taskStatuses ProjectTaskStatus[]
   labels       Label[]
+  invitations  Invitation[]
 
   @@unique([id, workspaceId])
+  @@unique([workspaceId, slug])
   @@index([workspaceId, archivedAt, status, createdAt])
 }
 
@@ -260,6 +267,7 @@ model Task {
   attachments      TaskAttachment[]
   recurrence       TaskRecurrence? @relation("RecurrenceSource")
   occurrences      TaskOccurrence[] @relation("RecurrenceGenerated")
+  createRequests   TaskCreateRequest[]
 
   @@unique([id, projectId, workspaceId])
   @@index([workflowStatusId, projectId, workspaceId, position, id])
@@ -269,6 +277,23 @@ model Task {
   @@index([projectId, workspaceId, status, position, id])
   @@index([workspaceId, completedAt, deadlineAt])
   @@index([deadlineNotice, deadlineAt])
+}
+
+// Idempotency keys for task creation; cascade away with the task or membership.
+model TaskCreateRequest {
+  workspaceId String     @db.Uuid
+  userId      String     @db.Uuid
+  key         String     @db.Uuid
+  projectId   String     @db.Uuid
+  taskId      String     @db.Uuid
+  bodyHash    String     @db.Char(64)
+  createdAt   DateTime   @default(now())
+  task        Task       @relation(fields: [taskId, projectId, workspaceId], references: [id, projectId, workspaceId], onDelete: Cascade)
+  membership  Membership @relation(fields: [userId, workspaceId], references: [userId, workspaceId], onDelete: Cascade)
+
+  @@id([workspaceId, userId, key])
+  @@index([taskId, projectId, workspaceId])
+  @@index([workspaceId, userId, createdAt])
 }
 
 model TaskComment {
@@ -451,6 +476,8 @@ model Invitation {
   emails EmailOutbox[]
   id             String        @id @default(uuid()) @db.Uuid
   workspaceId    String        @db.Uuid
+  /// Optional project the invitee also joins on accept.
+  projectId      String?       @db.Uuid
   email          String
   role           WorkspaceRole
   tokenHash      String        @unique
@@ -461,8 +488,10 @@ model Invitation {
   deliveryStatus String        @default("PENDING")
   createdAt      DateTime      @default(now())
   workspace      Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  project        Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
 
   @@index([workspaceId, email])
+  @@index([projectId])
 }
 
 model PasswordResetToken {
@@ -501,6 +530,15 @@ model EmailOutbox {
   createdAt DateTime @default(now())
   @@index([status, nextAttemptAt])
   @@index([invitationId])
+}
+
+// One row per SMTP transport attempt, for the daily send budget. No relations, so
+// deleting users, projects or outbox rows never lowers the count.
+model EmailSendAttempt {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
 }
 
 model EmailWebhookEvent {

@@ -64,6 +64,15 @@ services:
       WEB_ORIGIN: ${WEB_ORIGIN:?Set HTTPS WEB_ORIGIN}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID-}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-resend}
+      SMTP_HOST: ${SMTP_HOST-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_SECURE: ${SMTP_SECURE-}
+      SMTP_USER: ${SMTP_USER-}
+      SMTP_ALLOWED_FROM: ${SMTP_ALLOWED_FROM-}
+      EMAIL_ALLOWED_RECIPIENTS: ${EMAIL_ALLOWED_RECIPIENTS-}
+      EMAIL_DAILY_LIMIT: ${EMAIL_DAILY_LIMIT:-400}
+      EMAIL_RATE_PER_MINUTE: ${EMAIL_RATE_PER_MINUTE:-20}
       RESEND_API_KEY: ${RESEND_API_KEY-}
       EMAIL_FROM: ${EMAIL_FROM-}
       EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-TaskFlow}
@@ -92,6 +101,8 @@ services:
     environment:
       <<: *api-environment
       SERVICE_ROLE: worker
+      # Only the worker sends; the API never receives the SMTP App Password.
+      SMTP_PASSWORD: ${SMTP_PASSWORD-}
     volumes: [attachments:/data/uploads]
     tmpfs: [/tmp]
     cap_drop: [ALL]

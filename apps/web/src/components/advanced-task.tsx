@@ -12,6 +12,7 @@ import {
 } from "@/lib/core-types";
 import { Button } from "./ui/button";
 import { CoreDialog, Field } from "./core-form";
+import { newerTask, taskChanged } from "@/lib/edit-conflict";
 
 function name(t: CoreText, key: string) {
   return t[key as keyof CoreText] ?? key;
@@ -373,7 +374,8 @@ export function AdvancedTaskDetails({
       setNotice(true);
       return true;
     } catch (e) {
-      setError(message(t, e));
+      const fresh = version === null ? null : await newerTask(e, base, version);
+      setError(fresh ? taskChanged(t, fresh) : message(t, e));
       await client.invalidateQueries();
       setWorkflow(null);
       return false;

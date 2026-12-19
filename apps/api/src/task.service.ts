@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as advanced from "./domain-input";
 import {
   BadRequestException,
@@ -10,6 +10,7 @@ import {
 import { Prisma, TaskStatus } from "@prisma/client";
 import { z } from "zod";
 import { PrismaService } from "./prisma.service";
+import { vietnamDayStart } from "./analytics-input";
 import { personalTaskCondition, PersonalTaskView } from "./personal-task";
 import { PermissionService, Transaction } from "./permission.service";
 import { queueDeadlineNotice, queueNotification } from "./notification.service";
@@ -34,9 +35,11 @@ import {
   taskOrder,
   transition,
   dates,
+  uuid,
   version,
 } from "./domain-input";
 const options = { maxWait: 10000, timeout: 15000 };
+const idempotencyTtlMs = 86400000;
 const kanbanRetentionMs = 7 * 86400000;
 export function hiddenFromKanban(
   task: { status: string; completedAt: Date | null },
@@ -213,8 +216,12 @@ export class TaskService {
   }
   private dto(task: TaskRecord) {
     const now = new Date();
+    // Reminder bookkeeping is server-only state.
+    const { deadlineNotice, deadlineRevision, ...visible } = task;
+    void deadlineNotice;
+    void deadlineRevision;
     return {
-      ...task,
+      ...visible,
       hiddenFromKanban: hiddenFromKanban(task),
       commentCount: task._count.comments,
       attachmentCount: task._count.attachments,
@@ -224,7 +231,10 @@ export class TaskService {
         !task.deletedAt &&
         (task.deadlineAt
           ? deadlineState(task.deadlineAt, task.completedAt, now) === "OVERDUE"
-          : !task.completedAt && !!task.dueAt && task.dueAt < now),
+          : // Date-only tasks are overdue once their Vietnam due day has passed.
+            !task.completedAt &&
+            !!task.dueAt &&
+            task.dueAt < vietnamDayStart(now)),
     };
   }
   private capabilities(
@@ -340,10 +350,18 @@ export class TaskService {
       };
       if (q.overdue) {
         const now = new Date();
+        const start = vietnamDayStart(now);
         where.AND =
           q.overdue === "true"
-            ? [{ deletedAt: null, ...overdueWhere(now) }]
-            : [{ OR: [{ deletedAt: { not: null } }, notOverdueWhere(now)] }];
+            ? [{ deletedAt: null, ...overdueWhere(now, start) }]
+            : [
+                {
+                  OR: [
+                    { deletedAt: { not: null } },
+                    notOverdueWhere(now, start),
+                  ],
+                },
+              ];
       }
       if (q.unscheduled === "true") {
         where.AND = [
@@ -477,8 +495,19 @@ export class TaskService {
       return this.result(tx, task, uid);
     }, options);
   }
-  create(wid: string, pid: string, uid: string, body: unknown) {
+  create(
+    wid: string,
+    pid: string,
+    uid: string,
+    body: unknown,
+    idempotencyKey?: string,
+  ) {
     const data = input(taskCreate, body);
+    const key =
+      idempotencyKey === undefined ? undefined : input(uuid, idempotencyKey);
+    const bodyHash = createHash("sha256")
+      .update(JSON.stringify(data))
+      .digest("hex");
     dates(data.startAt, data.dueAt);
     // Persist the exact creation instant the same-day deadline is derived from.
     const createdAt = new Date();
@@ -488,6 +517,33 @@ export class TaskService {
     return this.db.$transaction(async (tx) => {
       await this.policy.lockProject(tx, wid, pid);
       const c = await this.context(tx, wid, pid, uid, true);
+      if (key) {
+        // Under the project (and workspace) lock, so concurrent retries serialize here.
+        await tx.taskCreateRequest.deleteMany({
+          where: {
+            workspaceId: wid,
+            userId: uid,
+            createdAt: { lt: new Date(Date.now() - idempotencyTtlMs) },
+          },
+        });
+        const prior = await tx.taskCreateRequest.findUnique({
+          where: {
+            workspaceId_userId_key: { workspaceId: wid, userId: uid, key },
+          },
+        });
+        if (prior) {
+          if (prior.projectId !== pid || prior.bodyHash !== bodyHash)
+            throw new ConflictException("Idempotency key reused");
+          return this.result(
+            tx,
+            await tx.task.findUniqueOrThrow({
+              where: { id: prior.taskId },
+              include,
+            }),
+            uid,
+          );
+        }
+      }
       if (data.assigneeIds.length && !c.manager) throw new ForbiddenException();
       await this.validateAssignees(tx, wid, pid, data.assigneeIds);
       const { assigneeIds, workflowStatusId, ...fields } = data;
@@ -521,6 +577,17 @@ export class TaskService {
           userId,
         })),
       });
+      if (key)
+        await tx.taskCreateRequest.create({
+          data: {
+            workspaceId: wid,
+            userId: uid,
+            key,
+            projectId: pid,
+            taskId: task.id,
+            bodyHash,
+          },
+        });
       await this.audit(tx, wid, pid, uid, "task.created", task.id);
       for (const recipientId of assigneeIds)
         await queueNotification(tx, {
@@ -885,7 +952,8 @@ export class TaskService {
         deletedAt: null,
       },
     });
-    if (!anchor) throw new BadRequestException("Invalid ordering anchor");
+    // The anchor may have been moved or deleted since the client loaded the list.
+    if (!anchor) throw new ConflictException("Ordering anchor changed");
     // Reorder under the project lock; rebalance only when the local gap is exhausted.
     const neighbor = await tx.task.findFirst({
       where: {

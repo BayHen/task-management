@@ -1,12 +1,13 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
 import { PrismaService } from "./prisma.service";
-import { PermissionService } from "./permission.service";
+import { PermissionService, Transaction } from "./permission.service";
 import { EmailService } from "./email.service";
 import { EmailOutboxService } from "./email-outbox.service";
 import { transactionalMail, emailLocale } from "./email-templates";
@@ -25,6 +26,7 @@ const inviteInput = z
     email,
     role: assignableRole,
     delivery: z.enum(["MANUAL", "EMAIL"]).default("MANUAL"),
+    projectId: uuid.optional(),
   })
   .strict();
 const tokenInput = z.object({ token: z.string().min(32).max(128) }).strict();
@@ -83,8 +85,8 @@ export class WorkspaceService {
   members(workspaceId: string, userId: string) {
     return this.db.$transaction(
       async (tx) => {
-        await this.policy.workspace(tx, workspaceId, userId);
-        return tx.membership.findMany({
+        const viewer = await this.policy.workspace(tx, workspaceId, userId);
+        const members = await tx.membership.findMany({
           where: { workspaceId },
           select: {
             userId: true,
@@ -93,6 +95,10 @@ export class WorkspaceService {
           },
           orderBy: { userId: "asc" },
         });
+        return members.map((member) => ({
+          ...member,
+          user: this.policy.visibleContact(viewer, member.user),
+        }));
       },
       { maxWait: 10000, timeout: 15000 },
     );
@@ -234,7 +240,24 @@ export class WorkspaceService {
     const token = newToken();
     const invite = await this.db.$transaction(
       async (tx) => {
-        await this.policy.lockWorkspace(tx, workspaceId);
+        if (data.projectId) {
+          // lockProject locks the workspace first, keeping the lock order.
+          await this.policy.lockProject(tx, workspaceId, data.projectId);
+          try {
+            await this.policy.project(
+              tx,
+              workspaceId,
+              data.projectId,
+              userId,
+              true,
+            );
+          } catch (error) {
+            // Archived projects are not invitable: report it as a permission refusal.
+            if (error instanceof ConflictException)
+              throw new ForbiddenException(error.message);
+            throw error;
+          }
+        } else await this.policy.lockWorkspace(tx, workspaceId);
         const actor = await this.policy.workspace(tx, workspaceId, userId);
         this.policy.memberChange(actor.role, "MEMBER", data.role);
         if (data.delivery === "EMAIL" && !this.mail.available())
@@ -265,6 +288,7 @@ export class WorkspaceService {
             email: data.email,
             role: data.role,
             workspaceId,
+            projectId: data.projectId,
             createdBy: userId,
             tokenHash: hashToken(token),
             expiresAt: new Date(Date.now() + 72 * 3600000),
@@ -369,6 +393,9 @@ export class WorkspaceService {
           where: { id: invite.id },
           data: { acceptedAt: new Date() },
         });
+        const projectId = invite.projectId
+          ? await this.joinInvitedProject(tx, invite, userId)
+          : null;
         await tx.auditLog.create({
           data: {
             workspaceId: invite.workspaceId,
@@ -376,9 +403,59 @@ export class WorkspaceService {
             action: "invitation.accepted",
           },
         });
-        return { workspaceId: invite.workspaceId };
+        return { workspaceId: invite.workspaceId, projectId };
       },
       { maxWait: 10000, timeout: 15000 },
     );
+  }
+  /** Adds the invitee to the invitation's project; skipped (null) when the
+   * project is gone, archived or its issuer can no longer manage it. */
+  private async joinInvitedProject(
+    tx: Transaction,
+    invite: {
+      id: string;
+      workspaceId: string;
+      projectId: string | null;
+      createdBy: string;
+    },
+    userId: string,
+  ) {
+    const { workspaceId, projectId } = invite;
+    if (!projectId) return null;
+    await this.policy.lockProject(tx, workspaceId, projectId);
+    try {
+      await this.policy.project(
+        tx,
+        workspaceId,
+        projectId,
+        invite.createdBy,
+        true,
+      );
+    } catch (error) {
+      if (
+        error instanceof NotFoundException ||
+        error instanceof ForbiddenException ||
+        error instanceof ConflictException
+      )
+        return null;
+      throw error;
+    }
+    await tx.projectMember.create({ data: { projectId, userId, workspaceId } });
+    await tx.project.update({
+      where: { id: projectId, workspaceId },
+      data: { version: { increment: 1 } },
+    });
+    await tx.auditLog.create({
+      data: {
+        workspaceId,
+        projectId,
+        actorId: userId,
+        action: "project.member_added",
+        entityType: "project",
+        entityId: projectId,
+        changes: { userId, invitationId: invite.id },
+      },
+    });
+    return projectId;
   }
 }

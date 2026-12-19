@@ -210,6 +210,31 @@ async function run() {
     });
     assert.equal((await notice).id, created.id);
     assert.equal(notificationLeaked, false);
+    // A purge audits without projectId; outsiders to the private project must not learn its id.
+    memberSocket.removeAllListeners("change");
+    const purged = new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Missing project deletion event")),
+        6000,
+      );
+      memberSocket.on("change", (value: Record<string, unknown>) => {
+        if (value.action !== "project.deleted") return;
+        clearTimeout(timer);
+        resolve(value);
+      });
+    });
+    await db.auditLog.create({
+      data: {
+        workspaceId: wid,
+        actorId: owner.userId,
+        action: "project.deleted",
+        entityType: "project",
+        entityId: project.id,
+      },
+    });
+    const purgedEvent = await purged;
+    assert.equal("entityId" in purgedEvent, false);
+    assert.equal(JSON.stringify(purgedEvent).includes(project.id), false);
     await db.membership.delete({
       where: {
         userId_workspaceId: { userId: member.userId, workspaceId: wid },
@@ -226,6 +251,24 @@ async function run() {
       });
     });
     assert.equal(await subscribe(ownerSocket, wid, project.id), true);
+    // Logout, reset or "revoke session" elsewhere must end an open socket, not only new handshakes.
+    const revoked = await register();
+    const revokedSocket = await connect(revoked.token);
+    await db.session.updateMany({
+      where: { userId: revoked.userId },
+      data: { revokedAt: new Date() },
+    });
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Socket survived session revocation")),
+        6000,
+      );
+      revokedSocket.once("disconnect", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    await assert.rejects(connect(revoked.token));
   } finally {
     sockets.forEach((socket) => socket.disconnect());
     for (const workspaceId of workspaces)

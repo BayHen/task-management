@@ -21,6 +21,14 @@ def environment(target):
     }
 
 
+def smtp_environment(target):
+    values = {key: value for key, value in environment(target).items() if not key.startswith("RESEND_")}
+    values.update(EMAIL_PROVIDER="smtp", SMTP_HOST="smtp.gmail.com", SMTP_PORT="465", SMTP_SECURE="true",
+                  SMTP_USER="sender@taskflow.test", SMTP_PASSWORD="synthetic" + target + "apppassword",
+                  EMAIL_FROM="TaskFlow <sender@taskflow.test>", EMAIL_ALLOWED_RECIPIENTS="owner@taskflow.test")
+    return values
+
+
 def manifest():
     return {"schema": 1, "source": "a" * 40, "platform": "linux/amd64", "images": {
         role: "ghcr.io/bayhen/taskflow-" + role + "@sha256:" + "b" * 64 for role in ("api", "worker", "web", "migrate")}}
@@ -43,6 +51,7 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, "Compose rendering failed")
                 config = json.loads(result.stdout)
                 self.assertEqual(config["name"], "taskflow-" + target)
+                self.assertNotIn("SMTP_PASSWORD", config["services"]["api"]["environment"])
                 for service in ("api", "worker"):
                     runtime = config["services"][service]["environment"]
                     self.assertEqual(runtime["TASKFLOW_ENV"], target)
@@ -54,6 +63,42 @@ class DeploymentTests(unittest.TestCase):
                     else:
                         self.assertNotIn("RESEND_SANDBOX_ENABLED", runtime)
                         self.assertNotIn("RESEND_SANDBOX_RECIPIENTS", runtime)
+
+    @unittest.skipUnless(shutil.which("docker"), "Docker CLI required for Compose rendering; no containers are started")
+    def test_smtp_password_reaches_only_the_worker(self):
+        root = Path(__file__).resolve().parents[2]
+        for target in ("stg", "prod"):
+            values = {**smtp_environment(target), **{role.upper() + "_IMAGE": image for role, image in manifest()["images"].items()}}
+            inherited = {key: value for key, value in os.environ.items() if key not in values and not key.startswith(("COMPOSE_", "TASKFLOW_"))}
+            with tempfile.TemporaryDirectory() as directory:
+                env_file = Path(directory) / ".env"
+                env_file.write_text("\n".join(key + "=" + value for key, value in values.items()))
+                result = subprocess.run(["docker", "compose", "--env-file", str(env_file), "-f", str(root / "environments" / target / "compose.yaml"), "config", "--format", "json"], env=inherited, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, "Compose rendering failed")
+                services = json.loads(result.stdout)["services"]
+                self.assertEqual(services["worker"]["environment"]["SMTP_PASSWORD"], values["SMTP_PASSWORD"])
+                self.assertNotIn("SMTP_PASSWORD", services["api"]["environment"])
+                for service in ("api", "worker"):
+                    runtime = services[service]["environment"]
+                    self.assertEqual(runtime["EMAIL_PROVIDER"], "smtp")
+                    self.assertEqual(runtime["SMTP_HOST"], "smtp.gmail.com")
+                    self.assertEqual(runtime["EMAIL_FROM"], values["EMAIL_FROM"])
+                self.assertNotIn("SMTP_PASSWORD", services["web"].get("environment", {}))
+
+    def test_smtp_environment(self):
+        for target in ("stg", "prod"):
+            validate_environment(target, smtp_environment(target))
+            validate_environment(target, {**smtp_environment(target), "SMTP_PORT": "587", "SMTP_SECURE": "false"})
+            validate_environment(target, {**smtp_environment(target), "EMAIL_FROM": "alias@taskflow.test", "SMTP_ALLOWED_FROM": "alias@taskflow.test"})
+            validate_environment(target, {**smtp_environment(target), "EMAIL_DAILY_LIMIT": "100000", "EMAIL_RATE_PER_MINUTE": "1000"})
+            for overrides in ({"SMTP_PASSWORD": ""}, {"SMTP_PASSWORD": "replace-me"}, {"SMTP_USER": ""}, {"SMTP_HOST": ""},
+                              {"SMTP_PORT": "465", "SMTP_SECURE": "false"}, {"SMTP_PORT": "587", "SMTP_SECURE": "true"}, {"SMTP_PORT": "25"},
+                              {"EMAIL_FROM": "other@taskflow.test"}, {"EMAIL_ALLOWED_RECIPIENTS": "Name <a@b.test>"},
+                              {"SMTP_ALLOWED_FROM": "Name <a@b.test>"},
+                              {"RESEND_SANDBOX_ENABLED": "true"}, {"EMAIL_PROVIDER": "mock"}, {"EMAIL_DAILY_LIMIT": "0"},
+                              {"EMAIL_DAILY_LIMIT": "100001"}, {"EMAIL_RATE_PER_MINUTE": "1001"}, {"EMAIL_RATE_PER_MINUTE": "0"}):
+                with self.subTest(target=target, overrides=overrides), self.assertRaises(ValueError):
+                    validate_environment(target, {**smtp_environment(target), **overrides})
 
     def test_sender_parsing(self):
         for sender in ("qa@custom.test", "TaskFlow QA <qa@CUSTOM.test>", '"TaskFlow QA" <qa@custom.test>', '"QA, Team" <qa@custom.test>'):
