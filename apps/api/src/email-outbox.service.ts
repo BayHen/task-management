@@ -8,14 +8,43 @@ import { PrismaService } from "./prisma.service";
 import { PermissionService, Transaction } from "./permission.service";
 import { ENV, Env } from "./config";
 import {
+  deliveryError,
   EmailDeliveryError,
   EmailService,
   Mail,
   mailSchema,
+  retryDelayMs,
+  OUTCOME_UNKNOWN,
+  SMTP_CLAIM,
 } from "./email.service";
+
+const WINDOW_EXHAUSTED = "Delivery window exhausted";
 import { openEmail, sealEmail } from "./email-payload";
 import { reconcileEmailEvents } from "./email-webhook.controller";
 
+// SMTP transport attempts in the rolling day, from a ledger no deletion touches.
+export async function emailAttemptsInLastDay(db: Transaction) {
+  const [usage] = await db.$queryRaw<{ day: number }[]>`
+    SELECT COUNT(*)::int AS day FROM "EmailSendAttempt" WHERE "createdAt" > NOW() - INTERVAL '1 day'`;
+  return usage?.day ?? Number.MAX_SAFE_INTEGER;
+}
+// Call in the claim transaction right after a row is claimed, under the budget lock.
+export async function recordSendAttempt(tx: Transaction, env: Env) {
+  if (env.EMAIL_PROVIDER !== "smtp") return;
+  await tx.$executeRaw`DELETE FROM "EmailSendAttempt" WHERE "createdAt" < NOW() - INTERVAL '2 days'`;
+  await tx.$executeRaw`INSERT INTO "EmailSendAttempt" DEFAULT VALUES`;
+}
+// Call inside the claim transaction: the lock serializes check-and-claim until it commits.
+export async function sendBudgetAvailable(
+  tx: Transaction,
+  env: Env,
+  mail: EmailService,
+) {
+  if (env.EMAIL_PROVIDER !== "smtp") return true;
+  if (!mail.rateAvailable()) return false;
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended('taskflow-email-budget', 0))::text`;
+  return (await emailAttemptsInLastDay(tx)) < env.EMAIL_DAILY_LIMIT;
+}
 @Injectable()
 export class EmailOutboxService {
   constructor(
@@ -49,6 +78,11 @@ export class EmailOutboxService {
   async deliver() {
     if (!this.mail.available()) return;
     const claimed = await this.db.$transaction(async (tx) => {
+      // Without provider idempotency a stale claim may already have been sent, and an
+      // SMTP claim is unknown to Resend even after switching providers. The database
+      // clock matches the claim query below, so worker clock skew cannot open a gap.
+      const replayable = this.mail.idempotent();
+      await tx.$executeRaw`UPDATE "EmailOutbox" SET status='FAILED', payload=NULL, "lastError"=${OUTCOME_UNKNOWN} WHERE status='SENDING' AND "claimedAt" < NOW() - INTERVAL '1 minute' AND (NOT ${replayable} OR "lastError" = ${SMTP_CLAIM})`;
       await tx.emailOutbox.updateMany({
         where: {
           status: { in: ["PENDING", "RETRY", "SENDING"] },
@@ -61,17 +95,19 @@ export class EmailOutboxService {
             },
           ],
         },
+        // claimedAt stays so an in-flight send's acceptance still reconciles.
         data: {
           status: "FAILED",
           payload: null,
-          claimedAt: null,
-          lastError: "Delivery window exhausted",
+          lastError: WINDOW_EXHAUSTED,
         },
       });
+      if (!(await sendBudgetAvailable(tx, this.env, this.mail))) return null;
       const rows = await tx.$queryRaw<
         { id: string }[]
-      >`SELECT id FROM "EmailOutbox" WHERE attempts < 5 AND ((status IN ('PENDING','RETRY') AND "nextAttemptAt" <= NOW()) OR (status='SENDING' AND "claimedAt" < NOW() - INTERVAL '1 minute')) ORDER BY "nextAttemptAt", id FOR UPDATE SKIP LOCKED LIMIT 1`;
+      >`SELECT id FROM "EmailOutbox" WHERE attempts < 5 AND ((status IN ('PENDING','RETRY') AND "nextAttemptAt" <= NOW()) OR (${replayable} AND status='SENDING' AND "claimedAt" < NOW() - INTERVAL '1 minute' AND "lastError" IS DISTINCT FROM ${SMTP_CLAIM})) ORDER BY "nextAttemptAt", id FOR UPDATE SKIP LOCKED LIMIT 1`;
       if (!rows[0]) return null;
+      await recordSendAttempt(tx, this.env);
       const row = await tx.emailOutbox.findUniqueOrThrow({
         where: { id: rows[0].id },
       });
@@ -80,12 +116,48 @@ export class EmailOutboxService {
         data: {
           status: "SENDING",
           claimedAt: new Date(),
+          ...(this.mail.idempotent() ? {} : { lastError: SMTP_CLAIM }),
           firstAttemptAt: row.firstAttemptAt ?? new Date(),
           attempts: { increment: 1 },
         },
       });
     });
     if (!claimed) return;
+    let providerId: string | undefined;
+    const accept = async (tx: Transaction, id: string) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))::text`;
+      await tx.emailOutbox.updateMany({
+        where: {
+          id: claimed.id,
+          claimedAt: claimed.claimedAt,
+          // A slow send may already have been marked unknown by stale cleanup.
+          OR: [
+            { status: "SENDING" },
+            {
+              status: "FAILED",
+              lastError: { in: [OUTCOME_UNKNOWN, WINDOW_EXHAUSTED] },
+            },
+          ],
+        },
+        data: {
+          status: "ACCEPTED",
+          providerId: id,
+          lastError: null,
+          payload: null,
+          claimedAt: null,
+        },
+      });
+      if (claimed.invitationId)
+        await tx.invitation.updateMany({
+          where: {
+            id: claimed.invitationId,
+            acceptedAt: null,
+            revokedAt: null,
+          },
+          data: { deliveryStatus: "ACCEPTED_BY_PROVIDER" },
+        });
+      await reconcileEmailEvents(tx, id);
+    };
     try {
       let mail: Mail;
       try {
@@ -142,35 +214,18 @@ export class EmailOutboxService {
               throw new ForbiddenException();
           }
           if (claimed.expiresAt <= new Date()) throw new ForbiddenException();
-          const providerId = await this.mail.send(mail);
-          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${providerId}, 0))::text`;
-          await tx.emailOutbox.updateMany({
-            where: {
-              id: claimed.id,
-              status: "SENDING",
-              claimedAt: claimed.claimedAt,
-            },
-            data: {
-              status: "ACCEPTED",
-              providerId,
-              payload: null,
-              claimedAt: null,
-            },
-          });
-          if (claimed.invitationId)
-            await tx.invitation.updateMany({
-              where: {
-                id: claimed.invitationId,
-                acceptedAt: null,
-                revokedAt: null,
-              },
-              data: { deliveryStatus: "ACCEPTED_BY_PROVIDER" },
-            });
-          await reconcileEmailEvents(tx, providerId);
+          providerId = await this.mail.send(mail);
+          await accept(tx, providerId);
         },
         { timeout: 15000, maxWait: 10000 },
       );
     } catch (error) {
+      // The provider accepted it; record that instead of retrying a sent message.
+      if (providerId) {
+        const id = providerId;
+        await this.db.$transaction((tx) => accept(tx, id));
+        return;
+      }
       const permanent =
         error instanceof ForbiddenException ||
         error instanceof NotFoundException ||
@@ -188,13 +243,14 @@ export class EmailOutboxService {
             ...(failed ? { payload: null } : {}),
             claimedAt: null,
             nextAttemptAt: new Date(
-              Date.now() +
-                Math.max(
-                  1000 * 2 ** claimed.attempts,
-                  error instanceof EmailDeliveryError ? error.retryAfterMs : 0,
-                ),
+              Date.now() + retryDelayMs(claimed.attempts, error),
             ),
-            lastError: permanent ? "Delivery denied" : "Delivery failed",
+            lastError:
+              error instanceof EmailDeliveryError
+                ? deliveryError(error)
+                : permanent
+                  ? "Delivery denied"
+                  : "Delivery failed",
           },
         });
         if (failed && result.count) {

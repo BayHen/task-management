@@ -78,10 +78,43 @@ def validate_environment(target, values):
             and not origin.hostname.endswith(".example.com"), "Set an owned HTTPS hostname")
     require(values.get("TRUST_PROXY_HOPS") == "1", "Exactly one trusted application proxy required")
     require(re.fullmatch(r"[\w-]+\.apps\.googleusercontent\.com", values.get("GOOGLE_CLIENT_ID", "")), "Google client ID required")
-    require(values.get("RESEND_API_KEY", "").startswith("re_"), "Resend API key required")
     validate_email(target, values)
-    require(values.get("RESEND_WEBHOOK_SECRET", "").startswith("whsec_")
-            and values.get("RESEND_TEMPLATE_PREFIX") == "taskflow-" + target, "Environment-specific Resend configuration required")
+    provider = values.get("EMAIL_PROVIDER", "resend")
+    require(provider in ("resend", "smtp"), "Unsupported email provider")
+    if provider == "smtp":
+        validate_smtp(values)
+    else:
+        require(values.get("RESEND_API_KEY", "").startswith("re_"), "Resend API key required")
+        require(values.get("RESEND_WEBHOOK_SECRET", "").startswith("whsec_")
+                and values.get("RESEND_TEMPLATE_PREFIX") == "taskflow-" + target, "Environment-specific Resend configuration required")
+
+
+def mailbox_list(value):
+    mailboxes = value.split(",") if value else []
+    for mailbox in mailboxes:
+        require(parse_sender(mailbox) == mailbox.lower(), "Mailbox lists must hold bare mailboxes")
+    return [mailbox.lower() for mailbox in mailboxes]
+
+
+def validate_smtp(values):
+    require(values.get("RESEND_SANDBOX_ENABLED", "false") == "false", "Resend sandbox requires the Resend provider")
+    require(re.fullmatch(r"(?=.{1,253}$)[a-z0-9]+(?:[.-][a-z0-9]+)+", values.get("SMTP_HOST", "")), "SMTP host required")
+    port = values.get("SMTP_PORT", "465")
+    secure = values.get("SMTP_SECURE", "true" if port == "465" else "false")
+    require((port, secure) in (("465", "true"), ("587", "false")), "Use 465 with implicit TLS or 587 with STARTTLS")
+    user = parse_sender(values.get("SMTP_USER", ""))
+    require(user == values["SMTP_USER"].lower(), "SMTP user must be a bare mailbox")
+    password = values.get("SMTP_PASSWORD", "")
+    require(bool(password) and not password.startswith("replace-"), "SMTP app password required")
+    # Validate aliases even when the sender is the account itself, as config.ts does.
+    aliases = mailbox_list(values.get("SMTP_ALLOWED_FROM", ""))
+    sender = parse_sender(values["EMAIL_FROM"])
+    require(sender == user or sender in aliases, "Sender must be the SMTP account or an allowed alias")
+    mailbox_list(values.get("EMAIL_ALLOWED_RECIPIENTS", ""))
+    # Same bounds as apps/api/src/config.ts, so a validated file always boots.
+    for key, maximum in (("EMAIL_DAILY_LIMIT", 100000), ("EMAIL_RATE_PER_MINUTE", 1000)):
+        value = values.get(key, "1")
+        require(re.fullmatch(r"[1-9][0-9]{0,5}", value) and int(value) <= maximum, "Invalid " + key)
 
 
 def validate_manifest(manifest, target):

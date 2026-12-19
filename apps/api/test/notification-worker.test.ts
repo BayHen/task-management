@@ -6,6 +6,8 @@ import { PrismaService } from "../src/prisma.service";
 import { PermissionService } from "../src/permission.service";
 import { EmailService } from "../src/email.service";
 import { parseEnv } from "../src/config";
+import { EmailOutboxService } from "../src/email-outbox.service";
+import { Logger } from "@nestjs/common";
 
 vi.mock("bullmq", () => ({
   Queue: vi.fn(
@@ -28,6 +30,7 @@ vi.mock("bullmq", () => ({
   ),
 }));
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -142,6 +145,112 @@ it("propagates database failure for job retry and releases the local busy guard"
   await expect(service.deliver()).rejects.toThrow("Database unavailable");
   await expect(service.deliver()).rejects.toThrow("Database unavailable");
   expect(transaction).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["notification-outbox", "Outbox failure"],
+  ["notification-email", "Notification email failure"],
+])("keeps later stages running when %s fails", async (stage, message) => {
+  const logged = vi
+    .spyOn(Logger.prototype, "error")
+    .mockImplementation(() => undefined);
+  const transactional = { deliver: vi.fn(async () => undefined) };
+  const service = new NotificationService(
+    {
+      $transaction: vi.fn(async () => {
+        if (stage === "notification-outbox") throw new Error(message);
+      }),
+    } as unknown as PrismaService,
+    {} as PermissionService,
+    { available: () => false } as EmailService,
+    {} as ReturnType<typeof parseEnv>,
+    transactional as unknown as EmailOutboxService,
+  );
+  const dispatch = vi
+    .spyOn(
+      service as unknown as { dispatchEmail: () => Promise<void> },
+      "dispatchEmail",
+    )
+    .mockImplementation(async () => {
+      if (stage === "notification-email") throw new Error(message);
+    });
+  await expect(service.deliver()).rejects.toThrow(message);
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(transactional.deliver).toHaveBeenCalledOnce();
+  expect(logged).toHaveBeenCalledWith(`Notification stage failed: ${stage}`);
+  // The busy guard is released, so the next tick runs every stage again.
+  await expect(service.deliver()).rejects.toThrow(message);
+  expect(transactional.deliver).toHaveBeenCalledTimes(2);
+});
+
+it("reports the first stage failure after running every stage", async () => {
+  vi.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+  const transactional = {
+    deliver: vi.fn(async () => {
+      throw new Error("Transactional failure");
+    }),
+  };
+  const service = new NotificationService(
+    {
+      $transaction: vi.fn(async () => {
+        throw new Error("Outbox failure");
+      }),
+    } as unknown as PrismaService,
+    {} as PermissionService,
+    { available: () => false } as EmailService,
+    {} as ReturnType<typeof parseEnv>,
+    transactional as unknown as EmailOutboxService,
+  );
+  await expect(service.deliver()).rejects.toThrow("Outbox failure");
+  expect(transactional.deliver).toHaveBeenCalledOnce();
+});
+
+it("holds the busy guard through the final stage and logs only stage names", async () => {
+  const logged = vi
+    .spyOn(Logger.prototype, "error")
+    .mockImplementation(() => undefined);
+  const first = new Error("Synthetic outbox detail");
+  const transaction = vi.fn().mockRejectedValue(first);
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let fail!: (error: Error) => void;
+  const pending = new Promise<void>((_, reject) => {
+    fail = reject;
+  });
+  const transactional = {
+    deliver: vi.fn(() => {
+      entered();
+      return pending;
+    }),
+  };
+  const service = new NotificationService(
+    { $transaction: transaction } as unknown as PrismaService,
+    {} as PermissionService,
+    {} as EmailService,
+    {} as ReturnType<typeof parseEnv>,
+    transactional as unknown as EmailOutboxService,
+  );
+  const dispatch = vi
+    .spyOn(
+      service as unknown as { dispatchEmail: () => Promise<void> },
+      "dispatchEmail",
+    )
+    .mockRejectedValue(new Error("Synthetic dispatch detail"));
+  const active = service.deliver();
+  await started;
+  await service.deliver();
+  expect(transaction).toHaveBeenCalledOnce();
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(transactional.deliver).toHaveBeenCalledOnce();
+  fail(new Error("Synthetic transactional detail"));
+  await expect(active).rejects.toBe(first);
+  expect(logged.mock.calls).toEqual([
+    ["Notification stage failed: notification-outbox"],
+    ["Notification stage failed: notification-email"],
+    ["Notification stage failed: transactional-email"],
+  ]);
 });
 
 it("keeps the API connected without starting a consumer or scheduler", async () => {

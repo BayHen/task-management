@@ -9,7 +9,7 @@
     "lint": "eslint src test",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --dir test",
-    "test:integration": "tsc -p tsconfig.test.json && node .test-build/test/worker-shutdown.integration.js && node .test-build/test/email.integration.js && node .test-build/test/profile.integration.js && node .test-build/test/integration.js && node .test-build/test/workspace.integration.js && node .test-build/test/project.integration.js && node .test-build/test/task.integration.js && node .test-build/test/recovery.integration.js && node .test-build/test/advanced-task.integration.js && node .test-build/test/realtime.integration.js && node .test-build/test/notification.integration.js && node .test-build/test/recurrence.integration.js && node .test-build/test/worker-recovery.integration.js && node .test-build/test/analytics.integration.js && node .test-build/test/google.integration.js && node .test-build/test/rate-limit.integration.js",
+    "test:integration": "tsc -p tsconfig.test.json && node .test-build/test/worker-shutdown.integration.js && node .test-build/test/email.integration.js && node .test-build/test/smtp.integration.js && node .test-build/test/profile.integration.js && node .test-build/test/integration.js && node .test-build/test/workspace.integration.js && node .test-build/test/project.integration.js && node .test-build/test/task.integration.js && node .test-build/test/recovery.integration.js && node .test-build/test/advanced-task.integration.js && node .test-build/test/realtime.integration.js && node .test-build/test/notification.integration.js && node .test-build/test/recurrence.integration.js && node .test-build/test/worker-recovery.integration.js && node .test-build/test/analytics.integration.js && node .test-build/test/google.integration.js && node .test-build/test/rate-limit.integration.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy"
   },
@@ -31,6 +31,7 @@
     "google-auth-library": "^11.3.4",
     "helmet": "^8.1.0",
     "nestjs-pino": "^4.4.0",
+    "nodemailer": "^10.6.7",
     "pino-http": "^11.0.0",
     "reflect-metadata": "^0.2.2",
     "resend": "6.41.0",
@@ -42,7 +43,9 @@
   "devDependencies": {
     "@types/cookie-parser": "^1.4.9",
     "@types/express": "^5.0.5",
+    "@types/smtp-server": "^3.5.13",
     "prisma": "6.19.3",
+    "smtp-server": "^3.22.0",
     "socket.io-client": "4.8.3"
   }
 }

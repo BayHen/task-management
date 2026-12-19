@@ -532,6 +532,15 @@ model EmailOutbox {
   @@index([invitationId])
 }
 
+// One row per SMTP transport attempt, for the daily send budget. No relations, so
+// deleting users, projects or outbox rows never lowers the count.
+model EmailSendAttempt {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
 model EmailWebhookEvent {
   id String @id @db.VarChar(200)
   providerId String @db.VarChar(120)

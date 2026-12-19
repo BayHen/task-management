@@ -29,6 +29,7 @@ export function TaskComments({
   userId,
   canWrite,
   canModerate,
+  deleted = false,
   t,
   locale,
 }: {
@@ -36,18 +37,25 @@ export function TaskComments({
   userId: string;
   canWrite: boolean;
   canModerate: boolean;
+  /** The API hides comments of a deleted task (404); only its history is shown. */
+  deleted?: boolean;
   t: CoreText;
   locale: string;
 }) {
   const client = useQueryClient();
   const toHref = useHref();
   const input = useRef<HTMLTextAreaElement>(null);
-  const [view, setView] = useState<"all" | "comments" | "history">("comments");
-  const tabs = [
-    ["all", t.all],
-    ["comments", t.comments],
-    ["history", t.activityHistory],
-  ] as const;
+  const [selected, setView] = useState<"all" | "comments" | "history">(
+    "comments",
+  );
+  const view = deleted ? "history" : selected;
+  const tabs = (
+    [
+      ["all", t.all],
+      ["comments", t.comments],
+      ["history", t.activityHistory],
+    ] as const
+  ).filter(([key]) => !deleted || key === "history");
   const [page, setPage] = useState(1);
   const [body, setBody] = useState("");
   const [parentId, setParentId] = useState<string | null>(null);

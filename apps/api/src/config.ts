@@ -20,6 +20,31 @@ export function senderMailbox(value: string): string | undefined {
     return undefined;
   return mailbox.toLowerCase();
 }
+function mailboxList(label: string) {
+  return z
+    .string()
+    .default("")
+    .refine(
+      (value) =>
+        value === "" ||
+        value
+          .split(",")
+          .every((mailbox) => senderMailbox(mailbox) === mailbox.toLowerCase()),
+      `${label} must be comma-separated bare mailboxes`,
+    )
+    .transform((value) => (value ? value.toLowerCase().split(",") : []));
+}
+const localSmtpHosts = ["localhost", "127.0.0.1", "::1"];
+// Plaintext SMTP is only for a local test server outside production.
+export function smtpPlaintextAllowed(env: {
+  NODE_ENV: string;
+  SMTP_HOST?: string;
+}) {
+  return (
+    env.NODE_ENV !== "production" &&
+    localSmtpHosts.includes(env.SMTP_HOST ?? "")
+  );
+}
 const webOrigin = z.url().refine((value) => {
   const url = new URL(value);
   return ["http:", "https:"].includes(url.protocol) && url.origin === value;
@@ -46,6 +71,34 @@ const schema = z
         (v) => ["redis:", "rediss:"].includes(new URL(v).protocol),
         "Redis URL required",
       ),
+    EMAIL_PROVIDER: z.enum(["resend", "smtp"]).default("resend"),
+    SMTP_HOST: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .regex(/^[A-Za-z0-9.-]{1,253}$|^::1$/)
+        .optional(),
+    ),
+    SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
+    SMTP_SECURE: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .enum(["true", "false"])
+        .transform((value) => value === "true")
+        .optional(),
+    ),
+    SMTP_USER: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.email().max(254).optional(),
+    ),
+    SMTP_PASSWORD: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.string().min(1).max(256).optional(),
+    ),
+    SMTP_ALLOWED_FROM: mailboxList("Allowed senders"),
+    EMAIL_ALLOWED_RECIPIENTS: mailboxList("Allowed recipients"),
+    EMAIL_DAILY_LIMIT: z.coerce.number().int().min(1).max(100000).default(400),
+    EMAIL_RATE_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(20),
     RESEND_API_KEY: z.preprocess(
       (value) => (value === "" ? undefined : value),
       z.string().min(10).optional(),
@@ -187,8 +240,10 @@ const schema = z
         });
       for (const field of [
         "GOOGLE_CLIENT_ID",
-        "RESEND_API_KEY",
         "EMAIL_FROM",
+        ...(env.EMAIL_PROVIDER === "resend"
+          ? (["RESEND_API_KEY"] as const)
+          : (["SMTP_HOST", "SMTP_USER"] as const)),
       ] as const)
         if (!env[field])
           ctx.addIssue({
@@ -196,20 +251,81 @@ const schema = z
             path: [field],
             message: "Provider configuration required for VPS deployment",
           });
-      if (env.RESEND_TEMPLATE_PREFIX !== `taskflow-${env.TASKFLOW_ENV}`)
+      if (
+        env.EMAIL_PROVIDER === "resend" &&
+        env.RESEND_TEMPLATE_PREFIX !== `taskflow-${env.TASKFLOW_ENV}`
+      )
         ctx.addIssue({
           code: "custom",
           path: ["RESEND_TEMPLATE_PREFIX"],
           message: "Environment-specific email prefix required",
         });
     }
-    if (!!env.RESEND_API_KEY !== !!env.EMAIL_FROM)
+    if (
+      env.EMAIL_PROVIDER === "resend" &&
+      !!env.RESEND_API_KEY !== !!env.EMAIL_FROM
+    )
       ctx.addIssue({
         code: "custom",
         path: ["EMAIL_FROM"],
         message: "Complete email configuration required",
       });
-    if (env.NODE_ENV === "production" && env.RESEND_API_KEY) {
+    if (env.EMAIL_PROVIDER === "smtp") {
+      // Fail closed: an incomplete SMTP setup must not boot silently without email.
+      const required = ["SMTP_HOST", "SMTP_USER", "EMAIL_FROM"] as const;
+      for (const field of required)
+        if (!env[field])
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: "Complete SMTP configuration required",
+          });
+      // The API role only enqueues; the App Password belongs to the worker.
+      if (env.SERVICE_ROLE !== "api" && !env.SMTP_PASSWORD)
+        ctx.addIssue({
+          code: "custom",
+          path: ["SMTP_PASSWORD"],
+          message: "SMTP password required for the email worker",
+        });
+      if (
+        sender &&
+        env.SMTP_USER &&
+        sender !== env.SMTP_USER.toLowerCase() &&
+        !env.SMTP_ALLOWED_FROM.includes(sender)
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["EMAIL_FROM"],
+          message: "Sender must be the SMTP account or an allowed alias",
+        });
+      const secure = env.SMTP_SECURE ?? env.SMTP_PORT === 465;
+      if (
+        (env.SMTP_PORT === 465 && !secure) ||
+        (env.SMTP_PORT === 587 && secure)
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["SMTP_SECURE"],
+          message: "Port 465 uses implicit TLS; port 587 uses STARTTLS",
+        });
+      if (env.NODE_ENV === "test" && !smtpPlaintextAllowed(env))
+        ctx.addIssue({
+          code: "custom",
+          path: ["SMTP_HOST"],
+          message: "Automated tests may only use a local SMTP server",
+        });
+      if (env.RESEND_SANDBOX_ENABLED)
+        ctx.addIssue({
+          code: "custom",
+          path: ["RESEND_SANDBOX_ENABLED"],
+          message: "Resend sandbox requires the Resend provider",
+        });
+    }
+    if (
+      env.NODE_ENV === "production" &&
+      env.EMAIL_PROVIDER === "resend" &&
+      env.RESEND_API_KEY
+    ) {
       for (const field of [
         "RESEND_WEBHOOK_SECRET",
         "RESEND_TEMPLATE_PREFIX",

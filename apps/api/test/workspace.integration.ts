@@ -296,7 +296,7 @@ async function run() {
     mail.available = () => true;
     mail.send = async (m) => {
       sent.push(m);
-      return "test-provider-id";
+      return `test-provider-id-${sent.length}`;
     };
     const emailInvite = await req(path + "/invitations", owner.token, {
       email: outsider.user.email,
@@ -308,6 +308,33 @@ async function run() {
     assert.equal(sent.length, 1);
     assert.match(sent[0]!.text, /invitations#token=/);
     assert.equal((await emailInvite.text()).includes("#token="), false);
+    // A failing notification-email stage must not starve invitation delivery.
+    const notifications = app.get(NotificationService) as unknown as {
+      dispatchEmail: () => Promise<void>;
+      deliver: () => Promise<void>;
+    };
+    const originalDispatch = notifications.dispatchEmail;
+    notifications.dispatchEmail = async () => {
+      throw new Error("Synthetic notification email failure");
+    };
+    const stageInvite = await req(path + "/invitations", owner.token, {
+      email: `stage-${suffix}@example.test`,
+      role: "VIEWER",
+      delivery: "EMAIL",
+    });
+    assert.equal(stageInvite.status, 201);
+    const { id: stageInviteId } = (await stageInvite.json()) as { id: string };
+    await assert.rejects(
+      notifications.deliver(),
+      /Synthetic notification email failure/,
+    );
+    notifications.dispatchEmail = originalDispatch;
+    assert.equal(sent.length, 2);
+    assert.equal(
+      (await db.invitation.findUniqueOrThrow({ where: { id: stageInviteId } }))
+        .deliveryStatus,
+      "ACCEPTED_BY_PROVIDER",
+    );
     mail.send = originalSend;
     mail.available = originalAvailable;
     // Current issuer role must remain authoritative after creation.

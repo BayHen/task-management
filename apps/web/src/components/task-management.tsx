@@ -2433,7 +2433,14 @@ function TaskContent({
     queryKey: ["task", wid, projectId, taskId],
     queryFn: () => api<Task>(base),
   });
-  useRememberRecent(wid, userId, base, task.data?.title, true);
+  // A deleted task is not recorded as viewed: the API answers 404 for it.
+  useRememberRecent(
+    wid,
+    userId,
+    base,
+    task.data?.deletedAt ? undefined : task.data?.title,
+    true,
+  );
   const now = useDeadlineClock([task.data?.deadlineAt], wid, true);
   const project = useQuery({
     queryKey: ["project", wid, projectId],
@@ -2486,7 +2493,23 @@ function TaskContent({
           ),
         );
       }
-      await client.invalidateQueries();
+      // A just-deleted task must not refetch its comments, attachments or
+      // recurrence (404) before the deleted state renders and unmounts them.
+      if (result.deletedAt)
+        client.setQueryData(["task", wid, projectId, taskId], result);
+      await client.invalidateQueries(
+        result.deletedAt
+          ? {
+              predicate: ({ queryKey: [kind, key] }) =>
+                key !== base ||
+                ![
+                  "task-comments",
+                  "task-attachments",
+                  "task-recurrence",
+                ].includes(String(kind)),
+            }
+          : undefined,
+      );
       setNotice(true);
       setAssigning(null);
       setMoving(null);
@@ -2652,38 +2675,44 @@ function TaskContent({
               </>
             )}
           </section>
-          <TaskComments
-            base={base}
-            userId={userId}
-            canWrite={
-              !item.deletedAt &&
-              !p.archivedAt &&
-              role !== "VIEWER" &&
-              (p.canManage ||
-                p.members.some((member) => member.userId === userId))
-            }
-            canModerate={p.canManage}
-            t={t}
-            locale={locale}
-          />
-          <TaskAttachments
-            base={base}
-            userId={userId}
-            canWrite={
-              !item.deletedAt &&
-              !p.archivedAt &&
-              role !== "VIEWER" &&
-              (p.canManage ||
-                p.members.some((member) => member.userId === userId))
-            }
-            canModerate={p.canManage}
-            t={t}
-          />
-          <TaskRecurrence
-            base={base}
-            canManage={p.canManage && !item.deletedAt && !p.archivedAt}
-            t={t}
-          />
+          {(!item.deletedAt || p.canManage) && (
+            <TaskComments
+              base={base}
+              userId={userId}
+              canWrite={
+                !item.deletedAt &&
+                !p.archivedAt &&
+                role !== "VIEWER" &&
+                (p.canManage ||
+                  p.members.some((member) => member.userId === userId))
+              }
+              canModerate={p.canManage}
+              deleted={!!item.deletedAt}
+              t={t}
+              locale={locale}
+            />
+          )}
+          {!item.deletedAt && (
+            <>
+              <TaskAttachments
+                base={base}
+                userId={userId}
+                canWrite={
+                  !p.archivedAt &&
+                  role !== "VIEWER" &&
+                  (p.canManage ||
+                    p.members.some((member) => member.userId === userId))
+                }
+                canModerate={p.canManage}
+                t={t}
+              />
+              <TaskRecurrence
+                base={base}
+                canManage={p.canManage && !p.archivedAt}
+                t={t}
+              />
+            </>
+          )}
         </div>
         <aside className="task-detail-sidebar" aria-label={t.taskDetails}>
           <AdvancedTaskDetails
