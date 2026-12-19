@@ -79,6 +79,43 @@ export const emailCopy = {
     ],
   },
 } as const;
+const htmlEscapes: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+export function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, (char) => htmlEscapes[char]!);
+}
+// Table layout with inline styles: the subset desktop and mobile mail clients agree on.
+export function renderEmailHtml(
+  locale: "vi" | "en",
+  subject: string,
+  description: string,
+  action: string,
+  link: string,
+) {
+  const [title, body, cta, url] = [subject, description, action, link].map(
+    escapeHtml,
+  );
+  const fallback =
+    locale === "vi"
+      ? "Nếu nút không hoạt động, hãy mở liên kết sau:"
+      : "If the button does not work, open this link:";
+  return `<!DOCTYPE html>
+<html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${title}</title></head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:24px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;border:1px solid #e2e8f0">
+<tr><td style="padding:24px 28px 0;font-size:18px;font-weight:700;color:#d84c32">TaskFlow</td></tr>
+<tr><td style="padding:16px 28px 0"><h1 style="margin:0;font-size:20px;line-height:28px;color:#0f172a">${title}</h1></td></tr>
+<tr><td style="padding:12px 28px 0;font-size:15px;line-height:24px;color:#334155">${body}</td></tr>
+<tr><td style="padding:24px 28px"><a href="${url}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 20px;border-radius:8px">${cta}</a></td></tr>
+<tr><td style="padding:0 28px 24px;font-size:13px;line-height:20px;color:#64748b">${escapeHtml(fallback)}<br><a href="${url}" style="color:#2563eb;word-break:break-all">${url}</a></td></tr>
+</table></td></tr></table></body></html>`;
+}
 export function transactionalMail(
   env: Env,
   kind: EmailKind,
@@ -93,12 +130,13 @@ export function transactionalMail(
     !["http:", "https:"].includes(url.protocol)
   )
     throw new Error("Invalid email link");
-  const [subject, description] = emailCopy[locale][kind];
+  const [subject, description, action] = emailCopy[locale][kind];
   return {
     to,
     key,
     subject,
     text: `${description}\n${link}`,
+    html: renderEmailHtml(locale, subject, description, action, link),
     ...(env.RESEND_TEMPLATE_PREFIX
       ? {
           template: {

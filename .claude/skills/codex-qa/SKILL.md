@@ -1,6 +1,6 @@
 ---
 name: codex-qa
-description: Run the real Codex CLI as TaskFlow's test engineer and independent reviewer after any authorized code change, before reporting completion. Covers the brief, the run, the change audit and up to 3 repair rounds.
+description: Run the real Codex CLI as independent tester and reviewer for Medium- and High-risk changes (risk tiers in CLAUDE.md), before reporting completion. Covers the brief, run, change audit and up to 3 repair rounds.
 ---
 
 # Codex QA gate
@@ -33,10 +33,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/codex-qa.ps1 -Mode q
 
 ## 3. Interpret
 
-- Exit 0: read `QA:` / `REVIEW:` and findings. Missing verdict lines mean NOT VERIFIED.
+- Exit 0: QA PASS and REVIEW APPROVED; read the findings.
+- Exit 1: Codex returned FAIL or CHANGES REQUIRED; go to the repair loop.
 - Exit 2: Codex changed non-test files. Inspect `git diff` on the listed paths, restore only what Codex changed (preserve pre-existing owner changes), and record it in the report.
-- Exit 3: Codex failed or timed out. That is NOT VERIFIED, never approval. Retry once if the cause is transient; otherwise report it.
-- Tests Codex added under `apps/api/test/*.test.ts` must be registered by Claude in the `test` script of `apps/api/package.json`.
+- Exit 4: bad arguments (missing brief).
+- Exit 3: Codex failed, timed out, or did not give exactly one valid verdict per field (including NOT VERIFIED). That is NOT VERIFIED, never approval. Retry once if the cause is transient; otherwise report it.
+- A new `apps/api/test/*.integration.ts` suite Codex added must be added by Claude to `test:integration` in `apps/api/package.json` (`test/registration.test.ts` fails otherwise).
 
 ## 4. Repair loop (max 3 rounds)
 

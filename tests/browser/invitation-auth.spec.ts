@@ -82,7 +82,8 @@ test("join from own project by pasting the whole invitation link", async ({
   // What the inviter actually copies is the full link.
   await field.fill(`  ${link}  `);
   await page.getByRole("button", { name: "Accept invitation" }).click();
-  await expect(page).toHaveURL(`/workspaces/${targetWid}/projects`);
+  // The invitation page links by id; the shell then shows the slug path.
+  await expect(page).toHaveURL(/^[^?]*\/w\/[a-z0-9-]+\/projects$/);
 });
 
 test("guest-only pages redirect a restored session and stay after logout", async ({
@@ -130,6 +131,8 @@ test("every URL lands correctly signed out and signed in", async ({
     `/workspaces/${id}/my-tasks`,
     `/workspaces/${id}/reports`,
     `/workspaces/${id}/members/${id}`,
+    "/w/some-workspace/settings",
+    "/w/some-workspace/p/some-project",
   ];
   for (const path of protectedPaths) {
     await page.goto(path);
@@ -153,36 +156,59 @@ test("every URL lands correctly signed out and signed in", async ({
   }
   const [{ workspace }] = (await (
     await context.request.get(`${api}/workspaces`, { headers })
-  ).json()) as [{ workspace: { id: string } }];
+  ).json()) as [{ workspace: { id: string; slug: string } }];
   const { id: userId } = (await (
     await context.request.get(`${api}/auth/me`, { headers })
   ).json()) as { id: string };
   const create = async (path: string, data: object) =>
-    (
-      (await (
-        await context.request.post(`${api}${path}`, { headers, data })
-      ).json()) as { id: string }
-    ).id;
+    (await (
+      await context.request.post(`${api}${path}`, { headers, data })
+    ).json()) as { id: string; slug: string };
   const base = `/workspaces/${workspace.id}`;
-  const pid = await create(`${base}/projects`, { name: "URL sweep" });
-  const tid = await create(`${base}/projects/${pid}/tasks`, { title: "Sweep" });
-  for (const path of [
-    "/dashboard",
-    "/profile",
-    "/profile/security",
-    "/workspaces",
-    `${base}/settings`,
-    `${base}/projects`,
-    `${base}/projects/${pid}`,
-    `${base}/projects/${pid}/analytics`,
-    `${base}/projects/${pid}/tasks/${tid}`,
-    `${base}/my-tasks`,
-    `${base}/reports`,
-    `${base}/members/${userId}`,
-  ]) {
+  const project = await create(`${base}/projects`, { name: "URL sweep" });
+  const pid = project.id;
+  expect(project.slug).toBe("url-sweep");
+  const tid = (
+    await create(`${base}/projects/${pid}/tasks`, { title: "Sweep" })
+  ).id;
+  const slugBase = `/w/${workspace.slug}`;
+  const slugProject = `${slugBase}/p/url-sweep`;
+  // Old id links redirect to the slug path, keeping the query string.
+  for (const [path, target] of [
+    ["/dashboard", "/dashboard"],
+    ["/profile", "/profile"],
+    ["/profile/security", "/profile/security"],
+    ["/workspaces", "/workspaces"],
+    [`${base}/settings`, `${slugBase}/settings`],
+    [`${base}/projects`, `${slugBase}/projects`],
+    [`${base}/projects/${pid}`, slugProject],
+    [`${base}/projects/${pid}?view=board`, `${slugProject}?view=board`],
+    [`${base}/projects/${pid}/analytics`, `${slugProject}/analytics`],
+    [`${base}/projects/${pid}/tasks/${tid}`, `${slugProject}/tasks/${tid}`],
+    [`${base}/my-tasks`, `${slugBase}/my-tasks`],
+    [`${base}/reports`, `${slugBase}/reports`],
+    [`${base}/members/${userId}`, `${slugBase}/members/${userId}`],
+  ] as const) {
     await page.goto(path);
     await signedIn(page);
-    await expect(page, path).toHaveURL(path);
+    await expect(page, path).toHaveURL(target);
+    await page.goto(target);
+    await signedIn(page);
+    await expect(page, target).toHaveURL(target);
+  }
+  // Unknown or foreign slugs get the same not-found message as unknown ids.
+  for (const path of [
+    `/w/no-such-${randomUUID()}/settings`,
+    `${slugBase}/p/no-such-project`,
+    `${slugBase}/p/BAD`,
+    "/w/BAD/settings",
+    `${base}/projects/${randomUUID()}`,
+  ]) {
+    await page.goto(path);
+    await expect(
+      page.locator("#management-main [role=alert]"),
+      path,
+    ).toBeVisible();
   }
   await page.goto("/");
   await expect(page).toHaveURL("/dashboard");

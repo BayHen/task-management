@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import { ProjectTaskSettings } from "./advanced-task";
 import { ProjectHeader, ProjectNavigation } from "./project-navigation";
 import { PriorityIndicator, StatusBadge } from "./ui/patterns";
@@ -142,6 +143,7 @@ export function ProjectIndex({ workspaceId }: { workspaceId: string }) {
 }
 function ProjectList({ wid, role, t }: ManagementContext) {
   const client = useQueryClient();
+  const toHref = useHref();
   const { locale } = usePreferences();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
@@ -256,7 +258,7 @@ function ProjectList({ wid, role, t }: ManagementContext) {
         <div className="core-list">
           {projects.data.items.map((p) => (
             <Link
-              href={`/workspaces/${wid}/projects/${p.id}`}
+              href={toHref(`/workspaces/${wid}/projects/${p.id}`)}
               className="core-list-item"
               key={p.id}
             >
@@ -387,6 +389,7 @@ function ProjectContent({
   const client = useQueryClient();
   const view = useSearchParams().get("view") ?? "list";
   const { locale } = usePreferences();
+  const toHref = useHref();
   const base = `/workspaces/${wid}/projects/${projectId}`;
   const project = useQuery({
     queryKey: ["project", wid, projectId],
@@ -481,7 +484,7 @@ function ProjectContent({
   }
   return (
     <div className="project-workspace" data-view={view}>
-      <Link className="core-back" href={`/workspaces/${wid}/projects`}>
+      <Link className="core-back" href={toHref(`/workspaces/${wid}/projects`)}>
         ← {t.allProjects}
       </Link>
       {error && (

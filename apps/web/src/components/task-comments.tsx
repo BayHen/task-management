@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -28,6 +29,7 @@ export function TaskComments({
   userId,
   canWrite,
   canModerate,
+  deleted = false,
   t,
   locale,
 }: {
@@ -35,17 +37,25 @@ export function TaskComments({
   userId: string;
   canWrite: boolean;
   canModerate: boolean;
+  /** The API hides comments of a deleted task (404); only its history is shown. */
+  deleted?: boolean;
   t: CoreText;
   locale: string;
 }) {
   const client = useQueryClient();
+  const toHref = useHref();
   const input = useRef<HTMLTextAreaElement>(null);
-  const [view, setView] = useState<"all" | "comments" | "history">("comments");
-  const tabs = [
-    ["all", t.all],
-    ["comments", t.comments],
-    ["history", t.activityHistory],
-  ] as const;
+  const [selected, setView] = useState<"all" | "comments" | "history">(
+    "comments",
+  );
+  const view = deleted ? "history" : selected;
+  const tabs = (
+    [
+      ["all", t.all],
+      ["comments", t.comments],
+      ["history", t.activityHistory],
+    ] as const
+  ).filter(([key]) => !deleted || key === "history");
   const [page, setPage] = useState(1);
   const [body, setBody] = useState("");
   const [parentId, setParentId] = useState<string | null>(null);
@@ -285,7 +295,9 @@ export function TaskComments({
                     className={comment.parentId ? "task-comment-reply" : ""}
                   >
                     <Link
-                      href={`/workspaces/${base.split("/")[2]}/members/${comment.author.id}`}
+                      href={toHref(
+                        `/workspaces/${base.split("/")[2]}/members/${comment.author.id}`,
+                      )}
                     >
                       <Avatar
                         name={comment.author.name}
@@ -296,7 +308,9 @@ export function TaskComments({
                     <div className="task-comment-content">
                       <div className="task-comment-meta">
                         <Link
-                          href={`/workspaces/${base.split("/")[2]}/members/${comment.author.id}`}
+                          href={toHref(
+                            `/workspaces/${base.split("/")[2]}/members/${comment.author.id}`,
+                          )}
                         >
                           <strong>{comment.author.name}</strong>
                         </Link>

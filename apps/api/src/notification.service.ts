@@ -13,11 +13,26 @@ import { z } from "zod";
 import { input, pageQuery, uuid } from "./domain-input";
 import { PermissionService, Transaction } from "./permission.service";
 import { PrismaService } from "./prisma.service";
-import { EmailService, EmailDeliveryError, mailSchema } from "./email.service";
+import {
+  deliveryError,
+  EmailService,
+  EmailDeliveryError,
+  mailSchema,
+  retryDelayMs,
+  OUTCOME_UNKNOWN,
+  SMTP_CLAIM,
+} from "./email.service";
+
+const WINDOW_EXHAUSTED =
+  "Retry window exhausted; reconcile provider before retry";
 import { openEmail, sealEmail } from "./email-payload";
 import { EmailNotificationProvider } from "./notification-provider";
 import { ENV, Env } from "./config";
-import { EmailOutboxService } from "./email-outbox.service";
+import {
+  EmailOutboxService,
+  recordSendAttempt,
+  sendBudgetAvailable,
+} from "./email-outbox.service";
 import { reconcileEmailEvents } from "./email-webhook.controller";
 import { emailLocale, transactionalMail } from "./email-templates";
 import {
@@ -25,6 +40,7 @@ import {
   notificationEnabled,
 } from "./notification-preference";
 import { dueSoonMs } from "./task-deadline";
+import { vietnamDayStart } from "./analytics-input";
 
 /** The deadline revision, stage window, task state or assignee changed after queueing. */
 class DeadlineSupersededError extends Error {}
@@ -346,7 +362,8 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       if (!tasks.length) break;
       for (const task of tasks) {
         if (!task.dueAt || task.project.archivedAt) continue;
-        const overdue = task.dueAt < now;
+        // Date-only: overdue once the Vietnam due day has passed, like every task view.
+        const overdue = task.dueAt < vietnamDayStart(now);
         const kind = overdue ? "TASK_OVERDUE" : "DEADLINE_APPROACHING";
         const period = overdue
           ? now.toISOString().slice(0, 10)
@@ -410,23 +427,44 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       projectId: string | null;
       deadlineAt: Date | null;
       deadlineRevision: number | null;
+      dedupeKey: string | null;
     },
   ) {
     const reminder =
       event.kind === "DEADLINE_APPROACHING" || event.kind === "TASK_OVERDUE";
     if (!event.deadlineAt) {
       if (!reminder || !event.taskId) return true;
-      // A date-only reminder is obsolete once the task has a timed deadline or is finished.
-      return !!(await tx.task.findFirst({
+      // A date-only reminder is obsolete once the task has a timed deadline, is finished,
+      // archived, unassigned from the recipient, or its due date left the reminder's stage.
+      const task = await tx.task.findFirst({
         where: {
           id: event.taskId,
           workspaceId: event.workspaceId,
+          ...(event.projectId ? { projectId: event.projectId } : {}),
           deletedAt: null,
           completedAt: null,
           deadlineAt: null,
+          project: { archivedAt: null },
+          assignees: { some: { userId: event.recipientId } },
         },
-        select: { id: true },
-      }));
+        select: { dueAt: true },
+      });
+      if (!task?.dueAt) return false;
+      const now = Date.now();
+      const due = task.dueAt.getTime();
+      const dayStart = vietnamDayStart(new Date(now)).getTime();
+      if (event.kind === "TASK_OVERDUE") return due < dayStart;
+      if (due < dayStart || due > now + 86400000) return false;
+      // queueReminders() keys approaching events by the due date; older key formats skip this.
+      const prefix = `${event.taskId}:${event.recipientId}:DEADLINE_APPROACHING:`;
+      const period = event.dedupeKey?.startsWith(prefix)
+        ? event.dedupeKey.slice(prefix.length)
+        : undefined;
+      const keyed =
+        !!period &&
+        !Number.isNaN(Date.parse(period)) &&
+        new Date(period).toISOString() === period;
+      return !keyed || period === task.dueAt.toISOString();
     }
     if (!event.taskId) return false;
     if (event.kind === "DEADLINE_APPROACHING" && event.deadlineAt <= new Date())
@@ -452,110 +490,136 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     if (this.busy) return;
     this.busy = true;
     try {
-      await this.db.$transaction(
-        async (tx) => {
-          const rows = await tx.$queryRaw<
-            { id: string }[]
-          >`SELECT id FROM "NotificationOutbox" WHERE "processedAt" IS NULL AND attempts < 5 AND "nextAttemptAt" <= NOW() ORDER BY "createdAt", id FOR UPDATE SKIP LOCKED LIMIT 100`;
-          for (const { id } of rows) {
-            const event = await tx.notificationOutbox.findUniqueOrThrow({
-              where: { id },
-            });
-            try {
-              await this.policy.workspace(
-                tx,
-                event.workspaceId,
-                event.recipientId,
-              );
-              if (event.projectId)
-                await this.policy.project(
-                  tx,
-                  event.workspaceId,
-                  event.projectId,
-                  event.recipientId,
-                );
-              const preference = await tx.notificationPreference.findUnique({
-                where: { userId: event.recipientId },
-              });
-              // Drop events for superseded deadline revisions, finished/deleted tasks or stale due-soon warnings.
-              const current = await this.deadlineCurrent(tx, event);
-              if (
-                current &&
-                preference?.inApp !== false &&
-                notificationEnabled(event.kind, preference?.categories)
-              )
-                await tx.notification.upsert({
-                  where: { outboxId: id },
-                  create: {
-                    outboxId: id,
-                    workspaceId: event.workspaceId,
-                    projectId: event.projectId,
-                    taskId: event.taskId,
-                    recipientId: event.recipientId,
-                    kind: event.kind,
-                    deadlineAt: event.deadlineAt,
-                  },
-                  update: {},
-                });
-              if (
-                current &&
-                preference?.email &&
-                notificationEnabled(event.kind, preference.categories)
-              )
-                await tx.notificationDelivery.upsert({
-                  where: {
-                    outboxId_provider: { outboxId: id, provider: "EMAIL" },
-                  },
-                  create: {
-                    outboxId: id,
-                    provider: "EMAIL",
-                    status: this.emailProvider.available()
-                      ? "PENDING"
-                      : "UNAVAILABLE",
-                  },
-                  update: {},
-                });
-              await tx.notificationOutbox.update({
-                where: { id },
-                data: {
-                  processedAt: new Date(),
-                  ...(current ? {} : { lastError: "Deadline superseded" }),
-                },
-              });
-            } catch (error) {
-              const denied =
-                error instanceof NotFoundException ||
-                error instanceof ForbiddenException;
-              await tx.notificationOutbox.update({
-                where: { id },
-                data: {
-                  attempts: { increment: 1 },
-                  ...(denied
-                    ? { processedAt: new Date(), lastError: "Access revoked" }
-                    : {
-                        nextAttemptAt: new Date(
-                          Date.now() +
-                            Math.min(3600000, 1000 * 2 ** event.attempts),
-                        ),
-                        lastError: "Delivery failed",
-                      }),
-                },
-              });
-            }
-          }
-        },
-        { timeout: 15000 },
-      );
-      await this.dispatchEmail();
-      await this.transactionalEmails?.deliver();
+      // Stages are independent outboxes: one failing stage must not starve the others.
+      let failed = false;
+      let firstError: unknown;
+      for (const [stage, run] of [
+        ["notification-outbox", () => this.processOutbox()],
+        ["notification-email", () => this.dispatchEmail()],
+        [
+          "transactional-email",
+          async () => this.transactionalEmails?.deliver(),
+        ],
+      ] as const) {
+        try {
+          await run();
+        } catch (error) {
+          this.logger.error(`Notification stage failed: ${stage}`);
+          if (!failed) firstError = error;
+          failed = true;
+        }
+      }
+      if (failed) throw firstError;
     } finally {
       this.busy = false;
     }
   }
 
+  private async processOutbox() {
+    await this.db.$transaction(
+      async (tx) => {
+        const rows = await tx.$queryRaw<
+          { id: string }[]
+        >`SELECT id FROM "NotificationOutbox" WHERE "processedAt" IS NULL AND attempts < 5 AND "nextAttemptAt" <= NOW() ORDER BY "createdAt", id FOR UPDATE SKIP LOCKED LIMIT 100`;
+        for (const { id } of rows) {
+          const event = await tx.notificationOutbox.findUniqueOrThrow({
+            where: { id },
+          });
+          try {
+            await this.policy.workspace(
+              tx,
+              event.workspaceId,
+              event.recipientId,
+            );
+            if (event.projectId)
+              await this.policy.project(
+                tx,
+                event.workspaceId,
+                event.projectId,
+                event.recipientId,
+              );
+            const preference = await tx.notificationPreference.findUnique({
+              where: { userId: event.recipientId },
+            });
+            // Drop events for superseded deadline revisions, finished/deleted tasks or stale due-soon warnings.
+            const current = await this.deadlineCurrent(tx, event);
+            if (
+              current &&
+              preference?.inApp !== false &&
+              notificationEnabled(event.kind, preference?.categories)
+            )
+              await tx.notification.upsert({
+                where: { outboxId: id },
+                create: {
+                  outboxId: id,
+                  workspaceId: event.workspaceId,
+                  projectId: event.projectId,
+                  taskId: event.taskId,
+                  recipientId: event.recipientId,
+                  kind: event.kind,
+                  deadlineAt: event.deadlineAt,
+                },
+                update: {},
+              });
+            if (
+              current &&
+              preference?.email &&
+              notificationEnabled(event.kind, preference.categories)
+            )
+              await tx.notificationDelivery.upsert({
+                where: {
+                  outboxId_provider: { outboxId: id, provider: "EMAIL" },
+                },
+                create: {
+                  outboxId: id,
+                  provider: "EMAIL",
+                  status: this.emailProvider.available()
+                    ? "PENDING"
+                    : "UNAVAILABLE",
+                },
+                update: {},
+              });
+            await tx.notificationOutbox.update({
+              where: { id },
+              data: {
+                processedAt: new Date(),
+                ...(current ? {} : { lastError: "Deadline superseded" }),
+              },
+            });
+          } catch (error) {
+            const denied =
+              error instanceof NotFoundException ||
+              error instanceof ForbiddenException;
+            await tx.notificationOutbox.update({
+              where: { id },
+              data: {
+                attempts: { increment: 1 },
+                ...(denied
+                  ? { processedAt: new Date(), lastError: "Access revoked" }
+                  : {
+                      nextAttemptAt: new Date(
+                        Date.now() +
+                          Math.min(3600000, 1000 * 2 ** event.attempts),
+                      ),
+                      lastError: "Delivery failed",
+                    }),
+              },
+            });
+          }
+        }
+      },
+      { timeout: 15000 },
+    );
+  }
+
   private async dispatchEmail() {
     if (!this.emailProvider.available()) return;
     const claimed = await this.db.$transaction(async (tx) => {
+      // Without provider idempotency a stale claim may already have been sent, and an
+      // SMTP claim is unknown to Resend even after switching providers. The database
+      // clock matches the claim query below, so worker clock skew cannot open a gap.
+      const replayable = this.email.idempotent();
+      await tx.$executeRaw`UPDATE "NotificationDelivery" SET status='FAILED', payload=NULL, "lastError"=${OUTCOME_UNKNOWN} WHERE provider='EMAIL' AND status='SENDING' AND "claimedAt" < NOW() - INTERVAL '1 minute' AND (NOT ${replayable} OR "lastError" = ${SMTP_CLAIM})`;
       // Resend keeps idempotency keys for 24 hours; stop ambiguous replays before expiry.
       await tx.notificationDelivery.updateMany({
         where: {
@@ -570,17 +634,21 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
             },
           ],
         },
+        // claimedAt stays so an in-flight send's acceptance still reconciles.
         data: {
           status: "FAILED",
-          lastError: "Retry window exhausted; reconcile provider before retry",
-          claimedAt: null,
+          lastError: WINDOW_EXHAUSTED,
           payload: null,
         },
       });
+      // Row-locking cleanup first, then the budget lock, as in EmailOutboxService:
+      // after the budget lock only SKIP LOCKED reads follow, so no lock-order cycle.
+      if (!(await sendBudgetAvailable(tx, this.env, this.email))) return null;
       const rows = await tx.$queryRaw<
         { id: string }[]
-      >`SELECT id FROM "NotificationDelivery" WHERE provider='EMAIL' AND attempts < 5 AND ((status IN ('PENDING','RETRY') AND "nextAttemptAt" <= NOW()) OR (status='SENDING' AND "claimedAt" < NOW() - INTERVAL '1 minute')) ORDER BY "nextAttemptAt", id FOR UPDATE SKIP LOCKED LIMIT 1`;
+      >`SELECT id FROM "NotificationDelivery" WHERE provider='EMAIL' AND attempts < 5 AND ((status IN ('PENDING','RETRY') AND "nextAttemptAt" <= NOW()) OR (${replayable} AND status='SENDING' AND "claimedAt" < NOW() - INTERVAL '1 minute' AND "lastError" IS DISTINCT FROM ${SMTP_CLAIM})) ORDER BY "nextAttemptAt", id FOR UPDATE SKIP LOCKED LIMIT 1`;
       if (!rows.length) return null;
+      await recordSendAttempt(tx, this.env);
       const delivery = await tx.notificationDelivery.findUniqueOrThrow({
         where: { id: rows[0]!.id },
         include: { outbox: true },
@@ -594,6 +662,7 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
         data: {
           status: "SENDING",
           claimedAt: new Date(),
+          ...(this.email.idempotent() ? {} : { lastError: SMTP_CLAIM }),
           attempts: { increment: 1 },
           firstAttemptAt: delivery.firstAttemptAt ?? new Date(),
           recipientEmail: delivery.recipientEmail ?? recipient?.email,
@@ -618,6 +687,29 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     });
     if (!claimed) return;
     const event = claimed.outbox;
+    let providerId: string | undefined;
+    const accept = (id: string) =>
+      this.db.notificationDelivery.updateMany({
+        where: {
+          id: claimed.id,
+          claimedAt: claimed.claimedAt,
+          // A slow send may already have been marked unknown by stale cleanup.
+          OR: [
+            { status: "SENDING" },
+            {
+              status: "FAILED",
+              lastError: { in: [OUTCOME_UNKNOWN, WINDOW_EXHAUSTED] },
+            },
+          ],
+        },
+        data: {
+          status: "ACCEPTED",
+          providerId: id,
+          lastError: null,
+          claimedAt: null,
+          payload: null,
+        },
+      });
     try {
       // Revalidate in a short transaction, then call the provider outside it so no row
       // lock or connection is held across the network request. A revocation, deadline
@@ -660,25 +752,19 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
         },
         { timeout: 15000 },
       );
-      const providerId = await this.email.send(mail);
-      await this.db.notificationDelivery.updateMany({
-        where: {
-          id: claimed.id,
-          status: "SENDING",
-          claimedAt: claimed.claimedAt,
-        },
-        data: {
-          status: "ACCEPTED",
-          providerId,
-          claimedAt: null,
-          payload: null,
-        },
-      });
+      const id = await this.email.send(mail);
+      providerId = id;
+      await accept(id);
       await this.db.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${providerId}, 0))::text`;
-        await reconcileEmailEvents(tx, providerId);
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))::text`;
+        await reconcileEmailEvents(tx, id);
       });
     } catch (error) {
+      // The provider accepted it; record that instead of retrying a sent message.
+      if (providerId) {
+        await accept(providerId);
+        return;
+      }
       // A deadline reminder whose recipient lost eligibility (access, preference, email)
       // is cancelled like a superseded one; other notifications keep the FAILED contract.
       const ineligible =
@@ -720,15 +806,14 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
           status: permanent || attempts >= 5 ? "FAILED" : "RETRY",
           ...(permanent || attempts >= 5 ? { payload: null } : {}),
           attempts,
-          nextAttemptAt: new Date(
-            Date.now() +
-              Math.max(
-                Math.min(3600000, 1000 * 2 ** attempts),
-                error instanceof EmailDeliveryError ? error.retryAfterMs : 0,
-              ),
-          ),
+          nextAttemptAt: new Date(Date.now() + retryDelayMs(attempts, error)),
           claimedAt: null,
-          lastError: permanent ? "Delivery denied" : "Delivery failed",
+          lastError:
+            error instanceof EmailDeliveryError
+              ? deliveryError(error)
+              : permanent
+                ? "Delivery denied"
+                : "Delivery failed",
         },
       });
     }

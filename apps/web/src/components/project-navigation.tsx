@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { usePreferences } from "@/lib/store";
@@ -71,7 +72,7 @@ export function ProjectNavigation({
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
-  const base = `/workspaces/${wid}/projects/${projectId}`;
+  const base = useHref()(`/workspaces/${wid}/projects/${projectId}`);
   const active = pathname.endsWith("/analytics")
     ? "reports"
     : (params.get("view") ?? "list");

@@ -13,6 +13,8 @@ import { ReportService } from "../src/report.service";
 import ExcelJS from "exceljs";
 import { SearchService } from "../src/search.service";
 import { ProfileWorkService } from "../src/profile-work.service";
+import { TaskService } from "../src/task.service";
+import { vietnamDayStart } from "../src/analytics-input";
 import type { Env } from "../src/config";
 
 config({ path: "../../.env", quiet: true });
@@ -646,6 +648,54 @@ async function run() {
     assert.deepEqual(
       { upcoming: filtered.upcoming, heatmap },
       { upcoming: 1, heatmap: [{ day: nextDay, count: 1 }] },
+    );
+    // A date-only task due today (instant already passed) is not overdue in any view.
+    await db.task.deleteMany({ where: { workspaceId: wid } });
+    const realNow = new Date();
+    const dueToday = await db.task.create({
+      data: {
+        title: "Date-only due today",
+        workspaceId: wid,
+        projectId: todo.projectId,
+        workflowStatusId: todo.id,
+        dueAt: vietnamDayStart(realNow),
+      },
+    });
+    await db.taskAssignee.create({
+      data: {
+        taskId: dueToday.id,
+        projectId: todo.projectId,
+        workspaceId: wid,
+        userId: ids[0]!,
+      },
+    });
+    const tasks = new TaskService(db, new PermissionService());
+    const listed = await tasks.list(wid, ids[0]!, {}, todo.projectId);
+    const mine = await tasks.list(wid, ids[0]!, { view: "overdue" });
+    assert.deepEqual(
+      {
+        dto: listed.items[0]?.overdue,
+        projectFilter: (
+          await tasks.list(wid, ids[0]!, { overdue: "true" }, todo.projectId)
+        ).total,
+        myTasks: mine.total,
+        dashboard: (await service.dashboard(wid, ids[0]!, {}, realNow)).overdue,
+        workload: (await workload.list(wid, ids[0]!, {}, realNow)).items[0]!
+          .overdue,
+        report: (
+          await reports.preview(wid, ids[0]!, { kind: "overdue" }, realNow)
+        ).total,
+        profile: (await profile.summary(wid, ids[0]!, {})).overdue,
+      },
+      {
+        dto: false,
+        projectFilter: 0,
+        myTasks: 0,
+        dashboard: 0,
+        workload: 0,
+        report: 0,
+        profile: 0,
+      },
     );
     await db.task.deleteMany({ where: { workspaceId: wid } });
     if (process.env.ANALYTICS_BENCHMARK === "1") {

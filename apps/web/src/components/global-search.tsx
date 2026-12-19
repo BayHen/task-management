@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
@@ -89,7 +90,8 @@ function SearchDialog({
   onClose: () => void;
 }) {
   const t = searchText[locale],
-    router = useRouter();
+    router = useRouter(),
+    toHref = useHref();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLButtonElement[]>([]);
@@ -196,7 +198,7 @@ function SearchDialog({
                 }}
                 onClick={() => {
                   onClose();
-                  router.push(hit.href);
+                  router.push(toHref(hit.href));
                 }}
               >
                 <span>

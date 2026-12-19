@@ -17,3 +17,6 @@ __pycache__/
 *.key
 *.enc
 *.enc.mac
+
+# Temporary AI development artifacts
+.ai/temp/

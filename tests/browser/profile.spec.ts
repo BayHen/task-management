@@ -211,7 +211,10 @@ test("profile editing, avatar crop, preferences, security and responsive navigat
     ).toBeVisible();
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator(".workspace-picker select").selectOption(secondWid);
-    await expect(page).toHaveURL(`/workspaces/${secondWid}/settings`);
+    const secondWorkspace = await db.workspace.findUniqueOrThrow({
+      where: { id: secondWid },
+    });
+    await expect(page).toHaveURL(`/w/${secondWorkspace.slug}/settings`);
     await expect(page.locator(".shell-workspace-name")).toHaveText(
       "Profile second workspace",
     );
@@ -241,9 +244,8 @@ test("profile editing, avatar crop, preferences, security and responsive navigat
       data: { userId: otherId, workspaceId: wid, role: "MEMBER" },
     });
     await page.goto(`/workspaces/${wid}/settings`);
-    await page
-      .locator(`a[href="/workspaces/${wid}/members/${otherId}"]`)
-      .click();
+    const first = await db.workspace.findUniqueOrThrow({ where: { id: wid } });
+    await page.locator(`a[href="/w/${first.slug}/members/${otherId}"]`).click();
     await expect(
       page.getByRole("heading", { name: "Private Member QA", exact: true }),
     ).toBeVisible();

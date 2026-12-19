@@ -1,6 +1,6 @@
 "use client";
+import { useCanonicalPath } from "@/lib/route-path";
 import { useEffect, useState } from "react";
-import { usePathname } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { io } from "socket.io-client";
 import { currentAccessToken, onAuthReset, restore } from "@/lib/api";
@@ -13,7 +13,7 @@ export function RealtimeBridge({
   workspaceId: string;
   locale: "vi" | "en";
 }) {
-  const pathname = usePathname();
+  const pathname = useCanonicalPath();
   const client = useQueryClient();
   const [connected, setConnected] = useState(false);
   const projectId = pathname.match(/\/projects\/([0-9a-f-]{36})(?:\/|$)/i)?.[1];

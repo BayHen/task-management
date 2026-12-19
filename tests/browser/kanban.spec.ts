@@ -77,11 +77,15 @@ test("whole card dragging, direct completion, blocked status and persistent them
       .getByRole("button", { name: "Đổi giao diện", exact: true })
       .click();
     await expect(page.locator("html")).toHaveClass(/dark/);
-    await page.locator(`a[href="/workspaces/${wid}/projects"]`).first().click();
+    const { slug: ws } = await db.workspace.findUniqueOrThrow({
+      where: { id: wid },
+    });
+    const { slug: ps } = await db.project.findUniqueOrThrow({
+      where: { id: pid },
+    });
+    await page.locator(`a[href="/w/${ws}/projects"]`).first().click();
     await expect(page.locator("html")).toHaveClass(/dark/);
-    await page
-      .locator(`a.core-list-item[href="/workspaces/${wid}/projects/${pid}"]`)
-      .click();
+    await page.locator(`a.core-list-item[href="/w/${ws}/p/${ps}"]`).click();
     await page.getByRole("button", { name: "Kanban", exact: true }).click();
     const column = (name: string) =>
       page

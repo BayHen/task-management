@@ -256,7 +256,10 @@ export class WorkspaceController {
   async list(@Req() req: AuthRequest) {
     return this.db.membership.findMany({
       where: { userId: req.user.id },
-      select: { role: true, workspace: { select: { id: true, name: true } } },
+      select: {
+        role: true,
+        workspace: { select: { id: true, name: true, slug: true } },
+      },
     });
   }
   @Get(":id/dashboard")

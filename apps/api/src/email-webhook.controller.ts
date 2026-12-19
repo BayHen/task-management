@@ -25,7 +25,14 @@ const states = [
 const eventSchema = z.object({
   type: z.enum(states),
   created_at: z.iso.datetime({ offset: true }),
-  data: z.object({ email_id: z.string().min(1).max(120) }),
+  // SMTP provider ids are local; a Resend event must never match one.
+  data: z.object({
+    email_id: z
+      .string()
+      .min(1)
+      .max(120)
+      .refine((id) => !id.startsWith("smtp:")),
+  }),
 });
 export async function reconcileEmailEvents(
   tx: Transaction,

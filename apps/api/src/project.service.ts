@@ -146,6 +146,18 @@ export class ProjectService {
       return { items: enriched, total, page: q.page, pageSize: q.pageSize };
     }, options);
   }
+  /** Slug ↔ id for every project the caller may open, archived included. */
+  slugs(wid: string, uid: string) {
+    return this.db.$transaction(async (tx) => {
+      await this.policy.workspace(tx, wid, uid);
+      // Membership and role are re-read inside the same statement, so a
+      // concurrent removal or demotion cannot widen the result.
+      return tx.$queryRaw<{ id: string; slug: string }[]>`
+        SELECT p.id, p.slug FROM "Project" p
+        WHERE ${this.policy.projectVisibilitySql(wid, uid)}
+        ORDER BY p.id`;
+    }, options);
+  }
   get(wid: string, pid: string, uid: string) {
     return this.db.$transaction(async (tx) => {
       const { project, membership } = await this.policy.project(
@@ -200,7 +212,7 @@ export class ProjectService {
             project.ownerId === uid),
         canTransfer:
           membership.role === "OWNER" || membership.role === "MANAGER",
-        canDelete: membership.role !== "VIEWER" && creation?.actorId === uid,
+        canDelete: this.policy.canPurge(membership, project, creation?.actorId),
       };
     }, options);
   }
@@ -282,7 +294,7 @@ export class ProjectService {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: { actorId: true },
       });
-      if (membership.role === "VIEWER" || creation?.actorId !== uid)
+      if (!this.policy.canPurge(membership, project, creation?.actorId))
         throw new ForbiddenException();
       this.checkVersion(project.version, data.version);
       if (data.name !== project.name)

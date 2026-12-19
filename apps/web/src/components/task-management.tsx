@@ -1,4 +1,5 @@
 "use client";
+import { useHref } from "@/lib/route-path";
 import { useRememberRecent } from "./recent-items";
 import { TaskGantt } from "./task-gantt";
 import { TaskCalendar, calendarDate, calendarDayKey } from "./task-calendar";
@@ -346,6 +347,7 @@ function TaskList({
 }: ManagementContext & { project?: Project; personalViews?: PersonalViews }) {
   const client = useQueryClient();
   const router = useRouter();
+  const toHref = useHref();
   const searchParams = useSearchParams();
   const { locale } = usePreferences();
   const [titleEdit, setTitleEdit] = useState<{
@@ -438,6 +440,9 @@ function TaskList({
     enabled: !!project,
   });
   const [creating, setCreating] = useState(false);
+  // One key per open create dialog: a retry after a lost response cannot duplicate the task.
+  const createKey = useRef<string | null>(null);
+  const createPending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [deletingTask, setDeletingTask] = useState<TaskSummary | null>(null);
   const [error, setError] = useState("");
@@ -2037,7 +2042,9 @@ function TaskList({
                           <div className="task-sheet-title">
                             <Link
                               className="task-title"
-                              href={`/workspaces/${wid}/projects/${task.projectId}/tasks/${task.id}`}
+                              href={toHref(
+                                `/workspaces/${wid}/projects/${task.projectId}/tasks/${task.id}`,
+                              )}
                             >
                               {task.hiddenFromKanban ? (
                                 <s>{task.title}</s>
@@ -2148,7 +2155,9 @@ function TaskList({
                                     ? task.assignees.map((a) => (
                                         <Link
                                           key={a.userId}
-                                          href={`/workspaces/${wid}/members/${a.userId}`}
+                                          href={toHref(
+                                            `/workspaces/${wid}/members/${a.userId}`,
+                                          )}
                                         >
                                           <Avatar
                                             name={a.member.membership.user.name}
@@ -2303,40 +2312,62 @@ function TaskList({
         </CoreDialog>
       )}
       {creating && project && (
-        <CoreDialog title={t.newTask} t={t} onClose={() => setCreating(false)}>
+        <CoreDialog
+          title={t.newTask}
+          t={t}
+          onClose={() => {
+            createKey.current = null;
+            setCreating(false);
+          }}
+        >
           <form
             className="core-form"
             onSubmit={async (e) => {
               e.preventDefault();
+              // A ref, not `busy`: a second submit in the same render must not send.
+              if (createPending.current) return;
+              createPending.current = true;
+              createKey.current ??= crypto.randomUUID();
               const body = taskBody(e.currentTarget),
                 f = new FormData(e.currentTarget);
               setBusy(true);
               setError("");
               try {
-                const task = await api<Task>(base, {
-                  ...body,
-                  ...(calendarCreate
-                    ? {
-                        startAt: f.get("startAt")
-                          ? calendarDate(String(f.get("startAt")))
-                          : null,
-                        dueAt: f.get("dueAt")
-                          ? calendarDate(String(f.get("dueAt")), true)
-                          : null,
-                      }
-                    : {}),
-                  ...(quickColumn ? { workflowStatusId: quickColumn } : {}),
-                  assigneeIds: f.getAll("assigneeIds"),
-                });
+                const task = await api<Task>(
+                  base,
+                  {
+                    ...body,
+                    ...(calendarCreate
+                      ? {
+                          startAt: f.get("startAt")
+                            ? calendarDate(String(f.get("startAt")))
+                            : null,
+                          dueAt: f.get("dueAt")
+                            ? calendarDate(String(f.get("dueAt")), true)
+                            : null,
+                        }
+                      : {}),
+                    ...(quickColumn ? { workflowStatusId: quickColumn } : {}),
+                    assigneeIds: f.getAll("assigneeIds"),
+                  },
+                  true,
+                  undefined,
+                  { "Idempotency-Key": createKey.current },
+                );
+                createKey.current = null;
                 await client.invalidateQueries();
                 setCreating(false);
                 if (!quickColumn && !calendarCreate)
                   router.push(
-                    `/workspaces/${wid}/projects/${project.id}/tasks/${task.id}`,
+                    toHref(
+                      `/workspaces/${wid}/projects/${project.id}/tasks/${task.id}`,
+                    ),
                   );
               } catch (e) {
+                // Keep the key on every failure: an earlier lost response may already have committed.
                 setError(message(t, e));
               } finally {
+                createPending.current = false;
                 setBusy(false);
               }
             }}
@@ -2395,13 +2426,21 @@ function TaskContent({
 }) {
   const client = useQueryClient();
   const router = useRouter();
+  const toHref = useHref();
   const { locale } = usePreferences();
   const base = `/workspaces/${wid}/projects/${projectId}/tasks/${taskId}`;
   const task = useQuery({
     queryKey: ["task", wid, projectId, taskId],
     queryFn: () => api<Task>(base),
   });
-  useRememberRecent(wid, userId, base, task.data?.title, true);
+  // A deleted task is not recorded as viewed: the API answers 404 for it.
+  useRememberRecent(
+    wid,
+    userId,
+    base,
+    task.data?.deletedAt ? undefined : task.data?.title,
+    true,
+  );
   const now = useDeadlineClock([task.data?.deadlineAt], wid, true);
   const project = useQuery({
     queryKey: ["project", wid, projectId],
@@ -2449,10 +2488,28 @@ function TaskContent({
       const result = await api<Task>(path, body, true, method);
       if (result.projectId && result.projectId !== projectId) {
         router.push(
-          `/workspaces/${wid}/projects/${result.projectId}/tasks/${taskId}`,
+          toHref(
+            `/workspaces/${wid}/projects/${result.projectId}/tasks/${taskId}`,
+          ),
         );
       }
-      await client.invalidateQueries();
+      // A just-deleted task must not refetch its comments, attachments or
+      // recurrence (404) before the deleted state renders and unmounts them.
+      if (result.deletedAt)
+        client.setQueryData(["task", wid, projectId, taskId], result);
+      await client.invalidateQueries(
+        result.deletedAt
+          ? {
+              predicate: ({ queryKey: [kind, key] }) =>
+                key !== base ||
+                ![
+                  "task-comments",
+                  "task-attachments",
+                  "task-recurrence",
+                ].includes(String(kind)),
+            }
+          : undefined,
+      );
       setNotice(true);
       setAssigning(null);
       setMoving(null);
@@ -2494,7 +2551,7 @@ function TaskContent({
     <div className="task-detail-content">
       <Link
         className="core-back"
-        href={`/workspaces/${wid}/projects/${projectId}`}
+        href={toHref(`/workspaces/${wid}/projects/${projectId}`)}
       >
         ← {p.name}
       </Link>
@@ -2618,38 +2675,44 @@ function TaskContent({
               </>
             )}
           </section>
-          <TaskComments
-            base={base}
-            userId={userId}
-            canWrite={
-              !item.deletedAt &&
-              !p.archivedAt &&
-              role !== "VIEWER" &&
-              (p.canManage ||
-                p.members.some((member) => member.userId === userId))
-            }
-            canModerate={p.canManage}
-            t={t}
-            locale={locale}
-          />
-          <TaskAttachments
-            base={base}
-            userId={userId}
-            canWrite={
-              !item.deletedAt &&
-              !p.archivedAt &&
-              role !== "VIEWER" &&
-              (p.canManage ||
-                p.members.some((member) => member.userId === userId))
-            }
-            canModerate={p.canManage}
-            t={t}
-          />
-          <TaskRecurrence
-            base={base}
-            canManage={p.canManage && !item.deletedAt && !p.archivedAt}
-            t={t}
-          />
+          {(!item.deletedAt || p.canManage) && (
+            <TaskComments
+              base={base}
+              userId={userId}
+              canWrite={
+                !item.deletedAt &&
+                !p.archivedAt &&
+                role !== "VIEWER" &&
+                (p.canManage ||
+                  p.members.some((member) => member.userId === userId))
+              }
+              canModerate={p.canManage}
+              deleted={!!item.deletedAt}
+              t={t}
+              locale={locale}
+            />
+          )}
+          {!item.deletedAt && (
+            <>
+              <TaskAttachments
+                base={base}
+                userId={userId}
+                canWrite={
+                  !p.archivedAt &&
+                  role !== "VIEWER" &&
+                  (p.canManage ||
+                    p.members.some((member) => member.userId === userId))
+                }
+                canModerate={p.canManage}
+                t={t}
+              />
+              <TaskRecurrence
+                base={base}
+                canManage={p.canManage && !p.archivedAt}
+                t={t}
+              />
+            </>
+          )}
         </div>
         <aside className="task-detail-sidebar" aria-label={t.taskDetails}>
           <AdvancedTaskDetails
@@ -2670,7 +2733,7 @@ function TaskContent({
                   ? item.assignees.map((a) => (
                       <Link
                         key={a.userId}
-                        href={`/workspaces/${wid}/members/${a.userId}`}
+                        href={toHref(`/workspaces/${wid}/members/${a.userId}`)}
                       >
                         <Avatar
                           name={a.member.membership.user.name}
