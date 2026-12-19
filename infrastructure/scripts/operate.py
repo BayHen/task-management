@@ -14,7 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from validate import read_env, require, validate_environment, validate_manifest
+from validate import CheckFailed, read_env, require, validate_environment, validate_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 NRO = ["nro-web", "nro-server", "teamobi-nro-ddns-1", "teamobi-nro-db-1"]
@@ -99,6 +99,22 @@ def backup(compose, target, destination, key_file):
             encrypted.unlink(missing_ok=True)
             raise
     return encrypted
+
+
+def reason(error):
+    """Expose only approved diagnostic fields, never arbitrary exception text."""
+    if isinstance(error, CheckFailed):
+        return str(error)
+    if isinstance(error, subprocess.CalledProcessError):
+        program = Path(error.cmd[0]).name if isinstance(error.cmd, (list, tuple)) and error.cmd else "subprocess"
+        return program + " exited with code " + str(error.returncode)
+    if isinstance(error, OSError) and error.errno is not None:
+        message = os.strerror(error.errno)
+        for filename in (error.filename, error.filename2):
+            if filename is not None:
+                message += ": " + repr(filename)
+        return message
+    return type(error).__name__
 
 
 def main():
@@ -204,8 +220,12 @@ def main():
                 require(nro_snapshot() == before, "NRO state changed; inspect immediately without restarting NRO")
 
 
-if __name__ == "__main__":
+def cli():
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError, KeyError, TypeError):
-        raise SystemExit("Operation stopped; preserve logs and inspect service readiness. No automatic data rollback was performed.")
+    except Exception as error:
+        raise SystemExit("Operation stopped: " + reason(error) + "; preserve logs and inspect service readiness. No automatic data rollback was performed.") from None
+
+
+if __name__ == "__main__":
+    cli()

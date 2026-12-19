@@ -1,12 +1,17 @@
 import copy
+import errno
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
-from validate import read_env, validate_environment, validate_manifest, validate_gateway, parse_sender
+from unittest.mock import patch
+
+import operate
+from validate import CheckFailed, require, read_env, validate_environment, validate_manifest, validate_gateway, parse_sender
 
 
 def environment(target):
@@ -189,6 +194,83 @@ class DeploymentTests(unittest.TestCase):
         for cidr in ("0.0.0.0/0", "::/0", "", "127.0.0.1/32"):
             with self.assertRaises(ValueError):
                 validate_gateway({**values, "STG_ALLOWED_CIDR": cidr})
+
+
+class OperationDiagnosticTests(unittest.TestCase):
+    def test_require_message_is_preserved_and_valueerror_compatible(self):
+        with self.assertRaises(ValueError) as caught:
+            require(False, "Environment mismatch")
+        self.assertIsInstance(caught.exception, CheckFailed)
+        self.assertEqual(operate.reason(caught.exception), "Environment mismatch")
+
+    def test_duplicate_names_without_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.env"
+            path.write_text("SMTP_PASSWORD=synthetic-first-secret\nSMTP_PASSWORD=synthetic-second-secret")
+            with self.assertRaises(CheckFailed) as caught:
+                read_env(path)
+        self.assertEqual(operate.reason(caught.exception), "Duplicate dotenv entry: SMTP_PASSWORD")
+
+    def test_subprocess_reports_only_program_and_exit_code(self):
+        for command, program in ((["/usr/bin/docker", "login", "synthetic-secret"], "docker"),
+                                 (["openssl", "-pass", "pass:synthetic-secret"], "openssl"),
+                                 ("docker login synthetic-secret", "subprocess")):
+            with self.subTest(program=program):
+                error = subprocess.CalledProcessError(17, command, output="synthetic-secret", stderr="synthetic-secret")
+                self.assertEqual(operate.reason(error), program + " exited with code 17")
+
+    def test_os_error_reports_description_and_paths_without_custom_message(self):
+        error = OSError(errno.ENOENT, "synthetic-secret", "/opt/taskflow/stg/current.json")
+        self.assertEqual(operate.reason(error), os.strerror(errno.ENOENT) + ": '/opt/taskflow/stg/current.json'")
+        error = OSError(errno.EACCES, "synthetic-secret", "source.json", None, "destination.json")
+        self.assertEqual(operate.reason(error), os.strerror(errno.EACCES) + ": 'source.json': 'destination.json'")
+        self.assertEqual(operate.reason(OSError("synthetic-secret")), "OSError")
+
+    def test_untrusted_exceptions_report_only_type(self):
+        for error in (ValueError("synthetic-secret"), KeyError("synthetic-secret"),
+                      TypeError("synthetic-secret"), RuntimeError("synthetic-secret"),
+                      json.JSONDecodeError("synthetic-secret", "synthetic-secret", 0)):
+            with self.subTest(error_type=type(error).__name__):
+                self.assertEqual(operate.reason(error), type(error).__name__)
+
+    def test_invalid_database_port_does_not_disclose_url(self):
+        values = environment("stg")
+        values["DATABASE_URL"] = values["DATABASE_URL"].replace(":5432/", ":synthetic-secret/")
+        with self.assertRaises(ValueError) as caught:
+            validate_environment("stg", values)
+        self.assertNotIsInstance(caught.exception, CheckFailed)
+        self.assertEqual(operate.reason(caught.exception), "ValueError")
+
+    def test_cli_failure_exits_nonzero_with_reason_and_rollback_notice(self):
+        for error, expected in ((CheckFailed("Environment mismatch"), "Environment mismatch"),
+                                (subprocess.CalledProcessError(23, ["docker", "synthetic-secret"]), "docker exited with code 23"),
+                                (OSError(errno.EACCES, "synthetic-secret", "/opt/taskflow/stg/.env"), os.strerror(errno.EACCES)),
+                                (RuntimeError("synthetic-secret"), "RuntimeError")):
+            with self.subTest(error_type=type(error).__name__), patch.object(operate, "main", side_effect=error):
+                with self.assertRaises(SystemExit) as caught:
+                    operate.cli()
+                message = str(caught.exception)
+                self.assertNotEqual(caught.exception.code, 0)
+                self.assertIn("Operation stopped: " + expected, message)
+                self.assertIn("No automatic data rollback was performed.", message)
+                self.assertNotIn("synthetic-secret", message)
+                self.assertTrue(caught.exception.__suppress_context__)
+
+    def test_cli_process_returns_one_without_traceback_or_secret(self):
+        script = ("from unittest.mock import patch; import operate; "
+                  "failure = ValueError('synthetic-secret'); "
+                  "mock = patch.object(operate, 'main', side_effect=failure); "
+                  "mock.start(); operate.cli()")
+        result = subprocess.run([sys.executable, "-B", "-c", script],
+                                cwd=Path(__file__).resolve().parent, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.strip(), "Operation stopped: ValueError; preserve logs and inspect service readiness. No automatic data rollback was performed.")
+
+    def test_cli_success(self):
+        with patch.object(operate, "main") as main:
+            operate.cli()
+        main.assert_called_once_with()
 
 
 if __name__ == "__main__":
