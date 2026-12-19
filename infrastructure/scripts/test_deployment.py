@@ -44,7 +44,7 @@ class DeploymentTests(unittest.TestCase):
     def test_sandbox_compose_wiring(self):
         root = Path(__file__).resolve().parents[2]
         for target, sandbox in (("stg", True), ("stg", False), ("prod", True)):
-            values = environment(target)
+            values = {**environment(target), "EMAIL_ALLOWED_RECIPIENTS": "owner@custom.test"}
             values.update({role.upper() + "_IMAGE": image for role, image in manifest()["images"].items()})
             if sandbox:
                 values.update(RESEND_SANDBOX_ENABLED="true", RESEND_SANDBOX_RECIPIENTS="owner@custom.test")
@@ -61,6 +61,7 @@ class DeploymentTests(unittest.TestCase):
                     runtime = config["services"][service]["environment"]
                     self.assertEqual(runtime["TASKFLOW_ENV"], target)
                     self.assertEqual(runtime["NODE_ENV"], "production")
+                    self.assertEqual(runtime["EMAIL_ALLOWED_RECIPIENTS"], values["EMAIL_ALLOWED_RECIPIENTS"])
                     self.assertEqual(runtime["RESEND_WEBHOOK_SECRET"], values["RESEND_WEBHOOK_SECRET"])
                     if target == "stg":
                         self.assertEqual(runtime["RESEND_SANDBOX_ENABLED"], "true" if sandbox else "false")
@@ -86,6 +87,7 @@ class DeploymentTests(unittest.TestCase):
                 for service in ("api", "worker"):
                     runtime = services[service]["environment"]
                     self.assertEqual(runtime["EMAIL_PROVIDER"], "smtp")
+                    self.assertEqual(runtime["EMAIL_ALLOWED_RECIPIENTS"], values["EMAIL_ALLOWED_RECIPIENTS"])
                     self.assertEqual(runtime["SMTP_HOST"], "smtp.gmail.com")
                     self.assertEqual(runtime["EMAIL_FROM"], values["EMAIL_FROM"])
                 self.assertNotIn("SMTP_PASSWORD", services["web"].get("environment", {}))
@@ -104,6 +106,12 @@ class DeploymentTests(unittest.TestCase):
                               {"EMAIL_DAILY_LIMIT": "100001"}, {"EMAIL_RATE_PER_MINUTE": "1001"}, {"EMAIL_RATE_PER_MINUTE": "0"}):
                 with self.subTest(target=target, overrides=overrides), self.assertRaises(ValueError):
                     validate_environment(target, {**smtp_environment(target), **overrides})
+
+    def test_provider_independent_recipient_allowlist(self):
+        for target in ("stg", "prod"):
+            for fixture in (environment, smtp_environment):
+                for recipients in ("", "owner@custom.test,QA@CUSTOM.test"):
+                    validate_environment(target, {**fixture(target), "EMAIL_ALLOWED_RECIPIENTS": recipients})
 
     def test_sender_parsing(self):
         for sender in ("qa@custom.test", "TaskFlow QA <qa@CUSTOM.test>", '"TaskFlow QA" <qa@custom.test>', '"QA, Team" <qa@custom.test>'):

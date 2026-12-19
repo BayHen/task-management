@@ -36,6 +36,7 @@ const staging = {
   RESEND_TEMPLATE_PREFIX: "taskflow-stg",
   RESEND_SANDBOX_ENABLED: "true",
   RESEND_SANDBOX_RECIPIENTS: "owner@custom.test,QA@CUSTOM.test",
+  EMAIL_ALLOWED_RECIPIENTS: "owner@custom.test,QA@CUSTOM.test",
 };
 it.each([
   "qa@custom.test",

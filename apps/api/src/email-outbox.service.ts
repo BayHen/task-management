@@ -65,6 +65,8 @@ export class EmailOutboxService {
   ) {
     if (!this.mail.available()) return;
     mailSchema.parse(mail);
+    if (this.env.TASKFLOW_ENV === "stg" && !this.mail.recipientAllowed(mail.to))
+      return;
     await tx.emailOutbox.createMany({
       data: {
         key: mail.key,
