@@ -73,10 +73,21 @@ export class EmailService implements OnApplicationShutdown {
   }
   available() {
     if (!this.env.EMAIL_FROM) return false;
+    if (
+      this.env.TASKFLOW_ENV === "stg" &&
+      !this.env.EMAIL_ALLOWED_RECIPIENTS.length
+    )
+      return false;
     // The API role only enqueues, so it is configured without the SMTP password.
     return this.env.EMAIL_PROVIDER === "smtp"
       ? !!this.env.SMTP_HOST && !!this.env.SMTP_USER
       : !!this.env.RESEND_API_KEY;
+  }
+  recipientAllowed(to: string) {
+    const recipients = this.env.EMAIL_ALLOWED_RECIPIENTS;
+    return recipients.length
+      ? recipients.includes(to.toLowerCase())
+      : this.env.TASKFLOW_ENV !== "stg";
   }
   // Resend deduplicates replays by idempotency key; SMTP cannot.
   idempotent() {
@@ -99,10 +110,7 @@ export class EmailService implements OnApplicationShutdown {
     if (!this.available()) throw new EmailDeliveryError(false);
     const parsed = mailSchema.safeParse(mail);
     if (!parsed.success) throw new EmailDeliveryError(false);
-    if (
-      this.env.EMAIL_ALLOWED_RECIPIENTS.length &&
-      !this.env.EMAIL_ALLOWED_RECIPIENTS.includes(mail.to.toLowerCase())
-    )
+    if (!this.recipientAllowed(parsed.data.to))
       throw new EmailDeliveryError(false);
     return this.env.EMAIL_PROVIDER === "smtp"
       ? this.sendSmtp(parsed.data)

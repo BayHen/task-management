@@ -43,6 +43,7 @@ const staging = {
   WEB_ORIGIN: "https://stg.taskflow.test",
   JWT_SECRET: "c".repeat(96),
   GOOGLE_CLIENT_ID: "synthetic.apps.googleusercontent.com",
+  EMAIL_ALLOWED_RECIPIENTS: "owner@example.test",
 };
 afterEach(() => vi.restoreAllMocks());
 
