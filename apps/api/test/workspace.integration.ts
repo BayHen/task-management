@@ -493,6 +493,189 @@ async function run() {
         where: { workspaceId: wid, action: "invitation.revoked" },
       }),
     );
+    // Project invitations: invitee joins the workspace and the project on accept.
+    const projectInvitee = await register(5);
+    const staleInvitee = await register(6);
+    async function createProject(name: string) {
+      const res = await req(path + "/projects", owner.token, { name });
+      assert.equal(res.status, 201);
+      return ((await res.json()) as { id: string }).id;
+    }
+    async function inviteToken(res: Response) {
+      assert.equal(res.status, 201);
+      const body = (await res.json()) as { id: string; link: string };
+      return {
+        id: body.id,
+        token: new URLSearchParams(new URL(body.link).hash.slice(1)).get(
+          "token",
+        )!,
+      };
+    }
+    const invitedProject = await createProject("Invited project");
+    assert.equal(
+      (
+        await req(path + "/invitations", member.token, {
+          email: projectInvitee.user.email,
+          role: "MEMBER",
+          projectId: invitedProject,
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await req(path + "/invitations", owner.token, {
+          email: projectInvitee.user.email,
+          role: "MEMBER",
+          projectId: randomUUID(),
+        })
+      ).status,
+      404,
+    );
+    const versionBefore = (
+      await db.project.findUniqueOrThrow({ where: { id: invitedProject } })
+    ).version;
+    const projectInvite = await inviteToken(
+      await req(path + "/invitations", owner.token, {
+        email: projectInvitee.user.email,
+        role: "MEMBER",
+        projectId: invitedProject,
+      }),
+    );
+    assert.equal(
+      (
+        await db.invitation.findUniqueOrThrow({
+          where: { id: projectInvite.id },
+        })
+      ).projectId,
+      invitedProject,
+    );
+    const projectAccept = await req(
+      "/invitations/accept",
+      projectInvitee.token,
+      {
+        token: projectInvite.token,
+      },
+    );
+    assert.equal(projectAccept.status, 201);
+    assert.deepEqual(await projectAccept.json(), {
+      workspaceId: wid,
+      projectId: invitedProject,
+    });
+    assert.ok(
+      await db.projectMember.findUnique({
+        where: {
+          projectId_userId_workspaceId: {
+            projectId: invitedProject,
+            userId: projectInvitee.user.id,
+            workspaceId: wid,
+          },
+        },
+      }),
+    );
+    assert.equal(
+      (await db.project.findUniqueOrThrow({ where: { id: invitedProject } }))
+        .version,
+      versionBefore + 1,
+    );
+    assert.equal(
+      await db.auditLog.count({
+        where: {
+          projectId: invitedProject,
+          actorId: projectInvitee.user.id,
+          action: "project.member_added",
+        },
+      }),
+      1,
+    );
+    // An archived project no longer admits invitees; workspace access still applies.
+    const staleProject = await createProject("Stale project");
+    const staleInvite = await inviteToken(
+      await req(path + "/invitations", owner.token, {
+        email: staleInvitee.user.email,
+        role: "MEMBER",
+        projectId: staleProject,
+      }),
+    );
+    await db.project.update({
+      where: { id: staleProject },
+      data: { archivedAt: new Date() },
+    });
+    const staleAccept = await req("/invitations/accept", staleInvitee.token, {
+      token: staleInvite.token,
+    });
+    assert.equal(staleAccept.status, 201);
+    assert.deepEqual(await staleAccept.json(), {
+      workspaceId: wid,
+      projectId: null,
+    });
+    assert.ok(
+      await db.membership.findUnique({
+        where: {
+          userId_workspaceId: {
+            userId: staleInvitee.user.id,
+            workspaceId: wid,
+          },
+        },
+      }),
+    );
+    assert.equal(
+      await db.projectMember.count({
+        where: { projectId: staleProject, userId: staleInvitee.user.id },
+      }),
+      0,
+    );
+    // A demoted issuer's old project-invite link admits nobody.
+    const demotedInvitee = await register(7);
+    const demotedInvite = await inviteToken(
+      await req(path + "/invitations", manager.token, {
+        email: demotedInvitee.user.email,
+        role: "MEMBER",
+        projectId: invitedProject,
+      }),
+    );
+    assert.equal(
+      (
+        await req(
+          path + "/members/" + manager.user.id,
+          owner.token,
+          { role: "MEMBER" },
+          "PATCH",
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await req("/invitations/accept", demotedInvitee.token, {
+          token: demotedInvite.token,
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      await db.membership.count({
+        where: { workspaceId: wid, userId: demotedInvitee.user.id },
+      }),
+      0,
+    );
+    assert.equal(
+      await db.projectMember.count({
+        where: { projectId: invitedProject, userId: demotedInvitee.user.id },
+      }),
+      0,
+    );
+    assert.equal(
+      (
+        await req(
+          path + "/members/" + manager.user.id,
+          owner.token,
+          { role: "MANAGER" },
+          "PATCH",
+        )
+      ).status,
+      200,
+    );
     const transfers = await Promise.all([
       req(path + "/transfer-ownership", owner.token, {
         userId: manager.user.id,
@@ -509,7 +692,7 @@ async function run() {
     assert.equal((await req(path + "/leave", viewer.token, {})).status, 201);
     assert.equal((await req(path, viewer.token)).status, 404);
     console.log(
-      "PASS: workspace creation/switching/settings, current-role policy, owner invariant, concurrent ownership transfer, invitations hashed/one-use/expiry/revoke/email mismatch, provider contract mock, cross-workspace denials, membership removal and leave",
+      "PASS: workspace creation/switching/settings, current-role policy, owner invariant, concurrent ownership transfer, invitations hashed/one-use/expiry/revoke/email mismatch, project invitations join workspace+project, skip archived projects and die with issuer authority, provider contract mock, cross-workspace denials, membership removal and leave",
     );
   } finally {
     await db.workspace.deleteMany({ where: { id: { in: wids } } });

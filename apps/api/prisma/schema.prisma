@@ -200,6 +200,7 @@ model Project {
   auditLogs    AuditLog[]
   taskStatuses ProjectTaskStatus[]
   labels       Label[]
+  invitations  Invitation[]
 
   @@unique([id, workspaceId])
   @@unique([workspaceId, slug])
@@ -475,6 +476,8 @@ model Invitation {
   emails EmailOutbox[]
   id             String        @id @default(uuid()) @db.Uuid
   workspaceId    String        @db.Uuid
+  /// Optional project the invitee also joins on accept.
+  projectId      String?       @db.Uuid
   email          String
   role           WorkspaceRole
   tokenHash      String        @unique
@@ -485,8 +488,10 @@ model Invitation {
   deliveryStatus String        @default("PENDING")
   createdAt      DateTime      @default(now())
   workspace      Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  project        Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
 
   @@index([workspaceId, email])
+  @@index([projectId])
 }
 
 model PasswordResetToken {

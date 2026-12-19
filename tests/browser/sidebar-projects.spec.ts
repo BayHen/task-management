@@ -158,8 +158,10 @@ test("one project tree, starred, pointer ordering, members, personal hiding and 
       menu.getByRole("button", { name: "Delete project", exact: true }),
     ).toBeVisible();
     await menu.getByRole("button", { name: "Add member", exact: true }).click();
-    await menu.locator('select[name="userId"]').selectOption(assignedUser.id);
-    await menu.getByRole("button", { name: "Add member", exact: true }).click();
+    await menu.getByLabel("Email or member name").fill(assignedEmail);
+    await menu
+      .getByRole("button", { name: "Add / create invite link", exact: true })
+      .click();
     await expect(menu).toHaveCount(0);
     await expect
       .poll(() =>
