@@ -392,3 +392,42 @@ it("requires verified production sender, hosted templates and webhook signing", 
     }).EMAIL_REPLY_TO,
   ).toBeUndefined();
 });
+
+it("rejects email invitations with 503 before persisting when the provider is unavailable", async () => {
+  const { WorkspaceService } = await import("../src/workspace.service");
+  type Dependencies = ConstructorParameters<typeof WorkspaceService>;
+  const tx = {};
+  const db = {
+    $transaction: vi.fn(async (run: (value: typeof tx) => Promise<unknown>) =>
+      run(tx),
+    ),
+  };
+  const policy = {
+    lockWorkspace: vi.fn().mockResolvedValue(undefined),
+    workspace: vi.fn().mockResolvedValue({ role: "OWNER" }),
+    memberChange: vi.fn(),
+  };
+  const mail = { available: vi.fn().mockReturnValue(false) };
+  const enqueue = vi.fn();
+  const service = new WorkspaceService(
+    db as unknown as Dependencies[0],
+    policy as unknown as Dependencies[1],
+    mail as unknown as Dependencies[2],
+    { enqueue } as unknown as Dependencies[3],
+    parseEnv(base),
+  );
+  await expect(
+    service.invite("workspace", "owner", {
+      email: "invitee@example.test",
+      role: "MEMBER",
+      delivery: "EMAIL",
+    }),
+  ).rejects.toMatchObject({
+    status: 503,
+    message: "Email provider unavailable",
+  });
+  expect(policy.lockWorkspace).toHaveBeenCalledWith(tx, "workspace");
+  expect(policy.workspace).toHaveBeenCalledWith(tx, "workspace", "owner");
+  expect(policy.memberChange).toHaveBeenCalledWith("OWNER", "MEMBER", "MEMBER");
+  expect(enqueue).not.toHaveBeenCalled();
+});

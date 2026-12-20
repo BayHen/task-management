@@ -183,6 +183,12 @@ export const coreDictionary = {
     denied: "You do not have permission for this action.",
     missing: "This item is unavailable or you no longer have access.",
     invalid: "Check the fields, dates and status transition.",
+    emailUnavailable:
+      "Email delivery is unavailable. Choose a manual invitation link or ask an administrator to check the email configuration.",
+    alreadyMember: "This email already belongs to a workspace member.",
+    invitationExpires: "Expires",
+    invitationPending:
+      "This email already has a pending invitation. Check the invitation list; revoke the existing invitation before creating another.",
     conflict:
       "This item changed or conflicts with an existing record. Refresh and try again.",
     error: "Unable to complete this action. Please try again.",
@@ -211,7 +217,7 @@ export const coreDictionary = {
       "Open your invitation link, or paste its token here. Sign in with the invited email first.",
     delivery: "Delivery",
     manual: "Copy link manually",
-    resend: "Email with Resend",
+    resend: "Send by email",
     copyHelp: "Copy this link now; it will not be shown again.",
     inviteByLink: "Add / create invite link",
     inviteByEmail: "Send email invitation",
@@ -512,6 +518,12 @@ export const coreDictionary = {
     denied: "Bạn không có quyền thực hiện thao tác này.",
     missing: "Nội dung không tồn tại hoặc bạn không còn quyền truy cập.",
     invalid: "Kiểm tra các trường, ngày và chuyển trạng thái.",
+    emailUnavailable:
+      "Dịch vụ gửi email chưa sẵn sàng. Hãy chọn liên kết mời thủ công hoặc nhờ quản trị viên kiểm tra cấu hình email.",
+    alreadyMember: "Email này đã là thành viên của không gian làm việc.",
+    invitationExpires: "Hết hạn",
+    invitationPending:
+      "Email này đã có lời mời đang chờ. Hãy kiểm tra danh sách lời mời; thu hồi lời mời cũ trước khi tạo lại.",
     conflict:
       "Nội dung đã thay đổi hoặc trùng với dữ liệu hiện có. Tải lại và thử lại.",
     error: "Chưa thể hoàn tất thao tác. Vui lòng thử lại.",
@@ -538,7 +550,7 @@ export const coreDictionary = {
       "Mở liên kết lời mời hoặc dán mã vào đây. Đăng nhập bằng email được mời trước.",
     delivery: "Cách gửi",
     manual: "Sao chép liên kết thủ công",
-    resend: "Gửi email qua Resend",
+    resend: "Gửi qua email",
     copyHelp: "Sao chép liên kết ngay; liên kết sẽ không được hiển thị lại.",
     inviteByLink: "Thêm / tạo liên kết mời",
     inviteByEmail: "Gửi lời mời qua email",
@@ -663,6 +675,15 @@ export function message(t: CoreText, error: unknown) {
     typeof error === "object" && error !== null && "status" in error
       ? error.status
       : 0;
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? error.code
+      : undefined;
+  if ((status === 409 || status === 503) && code === "EMAIL_UNAVAILABLE")
+    return t.emailUnavailable;
+  if (status === 409 && code === "ALREADY_MEMBER") return t.alreadyMember;
+  if (status === 409 && code === "INVITATION_PENDING")
+    return t.invitationPending;
   return status === 403
     ? t.denied
     : status === 404

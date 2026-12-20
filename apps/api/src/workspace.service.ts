@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { PrismaService } from "./prisma.service";
 import { PermissionService, Transaction } from "./permission.service";
@@ -261,7 +262,7 @@ export class WorkspaceService {
         const actor = await this.policy.workspace(tx, workspaceId, userId);
         this.policy.memberChange(actor.role, "MEMBER", data.role);
         if (data.delivery === "EMAIL" && !this.mail.available())
-          throw new ConflictException("Email provider unavailable");
+          throw new ServiceUnavailableException("Email provider unavailable");
         if (
           await tx.membership.findFirst({
             where: { workspaceId, user: { email: data.email } },
