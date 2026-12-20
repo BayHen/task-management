@@ -97,6 +97,10 @@ const schema = z
     ),
     SMTP_ALLOWED_FROM: mailboxList("Allowed senders"),
     EMAIL_ALLOWED_RECIPIENTS: mailboxList("Allowed recipients"),
+    EMAIL_ALLOW_ALL_RECIPIENTS: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
     EMAIL_DAILY_LIMIT: z.coerce.number().int().min(1).max(100000).default(400),
     EMAIL_RATE_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(20),
     RESEND_API_KEY: z.preprocess(
@@ -192,6 +196,16 @@ const schema = z
   })
   .superRefine((env, ctx) => {
     const sender = env.EMAIL_FROM ? senderMailbox(env.EMAIL_FROM) : undefined;
+    if (
+      env.EMAIL_ALLOW_ALL_RECIPIENTS &&
+      (env.EMAIL_ALLOWED_RECIPIENTS.length || env.RESEND_SANDBOX_ENABLED)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["EMAIL_ALLOW_ALL_RECIPIENTS"],
+        message:
+          "Unrestricted delivery requires an empty allowlist and sandbox disabled",
+      });
     if (env.RESEND_SANDBOX_ENABLED) {
       if (
         env.TASKFLOW_ENV !== "stg" ||

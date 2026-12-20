@@ -513,3 +513,35 @@ it("clears recovered credentials and cached data without clearing pending logout
   );
   unsubscribe();
 });
+
+it.each([
+  [503, "Email provider unavailable", "EMAIL_UNAVAILABLE"],
+  [409, "Email provider unavailable", "EMAIL_UNAVAILABLE"],
+  [409, "Already a member", "ALREADY_MEMBER"],
+  [409, "Invitation already pending", "INVITATION_PENDING"],
+  [409, "Unexpected server details", undefined],
+])(
+  "maps invitation error %s %s to a safe code",
+  async (status, message, code) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(response(status as number, { message })),
+    );
+    const client = await import("./api");
+    await expect(
+      client.api("/workspaces/test/invitations", {
+        email: "invitee@example.test",
+      }),
+    ).rejects.toMatchObject({ status, code });
+  },
+);
+it("preserves the status when an error response is not JSON", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response("Unavailable", { status: 503 })),
+  );
+  const client = await import("./api");
+  await expect(
+    client.api("/workspaces/test/invitations", {}),
+  ).rejects.toMatchObject({ status: 503, code: undefined });
+});

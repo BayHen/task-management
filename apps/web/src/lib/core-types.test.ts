@@ -35,3 +35,13 @@ it("localizes default workflow names while preserving custom names", () => {
     workflowName({ ...status, isDefault: false }, { TODO: "Cần làm" }),
   ).toBe("TODO");
 });
+
+it.each(["UTC", "America/New_York", "Asia/Ho_Chi_Minh"])(
+  "formats invitation expiry in the selected language and Vietnam timezone when the browser is in %s",
+  (timezone) => {
+    vi.stubEnv("TZ", timezone);
+    const expiry = "2026-12-22T18:30:00.000Z";
+    expect(displayDate(expiry, "vi")).toBe("23 thg 12, 2026");
+    expect(displayDate(expiry, "en")).toBe("Dec 23, 2026");
+  },
+);

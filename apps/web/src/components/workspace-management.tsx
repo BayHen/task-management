@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { message } from "@/lib/core-dictionary";
+import { displayDate } from "@/lib/core-types";
+import { usePreferences } from "@/lib/store";
 import {
   ManagementShell,
   ManagementContext,
@@ -119,6 +121,7 @@ export function WorkspaceSettings({ workspaceId }: { workspaceId: string }) {
   );
 }
 function SettingsContent({ wid, role, userId, t }: ManagementContext) {
+  const locale = usePreferences((state) => state.locale);
   const client = useQueryClient();
   const toHref = useHref();
   const base = `/workspaces/${wid}`;
@@ -187,7 +190,7 @@ function SettingsContent({ wid, role, userId, t }: ManagementContext) {
     );
   return (
     <>
-      {error && (
+      {error && !invite && !confirm && (
         <p className="core-alert" role="alert">
           {error}
         </p>
@@ -356,8 +359,10 @@ function SettingsContent({ wid, role, userId, t }: ManagementContext) {
                 <div>
                   <strong>{i.email}</strong>
                   <small>
-                    {t[i.role as "OWNER"]} ·{" "}
-                    {new Date(i.expiresAt).toLocaleDateString()}
+                    {t[i.role as "OWNER"]} · {t.invitationExpires}:{" "}
+                    <time dateTime={i.expiresAt}>
+                      {displayDate(i.expiresAt, locale)}
+                    </time>
                   </small>
                 </div>
                 <span>

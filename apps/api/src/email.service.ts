@@ -75,6 +75,7 @@ export class EmailService implements OnApplicationShutdown {
     if (!this.env.EMAIL_FROM) return false;
     if (
       this.env.TASKFLOW_ENV === "stg" &&
+      !this.env.EMAIL_ALLOW_ALL_RECIPIENTS &&
       !this.env.EMAIL_ALLOWED_RECIPIENTS.length
     )
       return false;
@@ -87,7 +88,7 @@ export class EmailService implements OnApplicationShutdown {
     const recipients = this.env.EMAIL_ALLOWED_RECIPIENTS;
     return recipients.length
       ? recipients.includes(to.toLowerCase())
-      : this.env.TASKFLOW_ENV !== "stg";
+      : this.env.EMAIL_ALLOW_ALL_RECIPIENTS || this.env.TASKFLOW_ENV !== "stg";
   }
   // Resend deduplicates replays by idempotency key; SMTP cannot.
   idempotent() {
