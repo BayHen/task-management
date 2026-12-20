@@ -47,7 +47,10 @@ let logoutPending = false;
 let memoryControl: Control = { revision: 0, logoutPending: false };
 const listeners = new Set<(reason: ResetReason) => void>();
 export class ApiError extends Error {
-  constructor(public status: number) {
+  constructor(
+    public status: number,
+    public code?: "EMAIL_UNAVAILABLE" | "ALREADY_MEMBER" | "INVITATION_PENDING",
+  ) {
     super("Request failed");
   }
 }
@@ -215,7 +218,30 @@ export async function api<T>(
   }
   if (!response.ok) {
     if (response.status === 401 && !publicAuth.has(path)) resetAuth("expired");
-    throw new ApiError(response.status);
+    let code: ApiError["code"];
+    if (response.status === 409 || response.status === 503) {
+      const payload: unknown = await response.json().catch(() => null);
+      if (epoch !== authEpoch) throw new StaleAuthOperation();
+      if (
+        typeof payload === "object" &&
+        payload !== null &&
+        "message" in payload
+      ) {
+        if (payload.message === "Email provider unavailable")
+          code = "EMAIL_UNAVAILABLE";
+        else if (
+          response.status === 409 &&
+          payload.message === "Already a member"
+        )
+          code = "ALREADY_MEMBER";
+        else if (
+          response.status === 409 &&
+          payload.message === "Invitation already pending"
+        )
+          code = "INVITATION_PENDING";
+      }
+    }
+    throw new ApiError(response.status, code);
   }
   const data = response.status === 204 ? undefined : await response.json();
   if (epoch !== authEpoch) throw new StaleAuthOperation();

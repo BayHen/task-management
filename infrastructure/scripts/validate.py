@@ -54,6 +54,11 @@ def validate_email(target, values):
     enabled = values.get("RESEND_SANDBOX_ENABLED", "false")
     recipients = values.get("RESEND_SANDBOX_RECIPIENTS", "")
     require(enabled in ("true", "false"), "Invalid sandbox opt-in")
+    allow_all = values.get("EMAIL_ALLOW_ALL_RECIPIENTS", "false")
+    require(allow_all in ("true", "false"), "Invalid unrestricted email opt-in")
+    if allow_all == "true":
+        require(enabled == "false" and not values.get("EMAIL_ALLOWED_RECIPIENTS", ""),
+                "Unrestricted delivery requires an empty allowlist and sandbox disabled")
     if enabled == "true":
         require(target == "stg" and sender == "onboarding@resend.dev", "Sandbox requires STG and the Resend sandbox sender")
         require(bool(recipients), "Explicit sandbox recipients required")

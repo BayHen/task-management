@@ -18,6 +18,8 @@ function environment(
   role: "api" | "worker",
   recipients: string,
   target: "stg" | "prod" = "stg",
+  allowAll = "false",
+  overrides: Record<string, string> = {},
 ) {
   return parseEnv({
     NODE_ENV: "production",
@@ -39,6 +41,8 @@ function environment(
     RESEND_WEBHOOK_SECRET: "whsec_c3ludGhldGlj",
     RESEND_TEMPLATE_PREFIX: `taskflow-${target}`,
     EMAIL_ALLOWED_RECIPIENTS: recipients,
+    EMAIL_ALLOW_ALL_RECIPIENTS: allowAll,
+    ...overrides,
   });
 }
 function transports() {
@@ -47,7 +51,9 @@ function transports() {
     .mockResolvedValue("smtp:synthetic");
   const resend = vi
     .fn<typeof fetch>()
-    .mockResolvedValue(new Response(JSON.stringify({ id: "synthetic" })));
+    .mockImplementation(
+      async () => new Response(JSON.stringify({ id: "synthetic" })),
+    );
   vi.stubGlobal("fetch", resend);
   return { smtp, resend };
 }
@@ -210,4 +216,68 @@ it("preserves Production enqueue behavior for existing recipient restrictions", 
   );
   await service.enqueue(tx as never, { ...mail, to: "outsider@example.test" });
   expect(tx.emailOutbox.createMany).toHaveBeenCalledOnce();
+});
+
+for (const provider of ["smtp", "resend"] as const) {
+  it(`delivers to arbitrary valid STG recipients with explicit unrestricted delivery: ${provider}`, async () => {
+    const transport = transports();
+    const env = environment(provider, "worker", "", "stg", "true");
+    const service = new EmailService(env);
+    expect(service.available()).toBe(true);
+    for (const to of ["new-user@example.test", "person+tag@another.test"]) {
+      expect(service.recipientAllowed(to)).toBe(true);
+      await expect(service.send({ ...mail, to })).resolves.toBe(
+        provider === "smtp" ? "smtp:synthetic" : "synthetic",
+      );
+    }
+    expect(
+      provider === "smtp" ? transport.smtp : transport.resend,
+    ).toHaveBeenCalledTimes(2);
+    for (const to of [
+      "invalid",
+      "one@example.test,two@example.test",
+      "one@example.test\n",
+    ]) {
+      await expect(service.send({ ...mail, to })).rejects.toMatchObject({
+        retryable: false,
+      });
+    }
+    expect(
+      provider === "smtp" ? transport.smtp : transport.resend,
+    ).toHaveBeenCalledTimes(2);
+  });
+  it(`enqueues arbitrary valid STG recipients without a fixed list: ${provider}`, async () => {
+    const env = environment(provider, "api", "", "stg", "true");
+    const tx = { emailOutbox: { createMany: vi.fn() } };
+    const service = new EmailOutboxService(
+      {} as never,
+      new EmailService(env),
+      {} as never,
+      env,
+    );
+    await service.enqueue(tx as never, {
+      ...mail,
+      to: "new-user@another.test",
+    });
+    expect(tx.emailOutbox.createMany).toHaveBeenCalledOnce();
+    if (provider === "smtp") expect(env.SMTP_PASSWORD).toBeUndefined();
+  });
+}
+
+it("rejects ambiguous or invalid unrestricted email configuration", () => {
+  expect(() =>
+    environment("smtp", "worker", "owner@example.test", "stg", "true"),
+  ).toThrow();
+  expect(() => environment("smtp", "worker", "", "stg", "TRUE")).toThrow();
+  expect(() => environment("smtp", "worker", "", "stg", "*")).toThrow();
+});
+
+it("rejects unrestricted delivery while the Resend sandbox is enabled", () => {
+  expect(() =>
+    environment("resend", "worker", "", "stg", "true", {
+      RESEND_SANDBOX_ENABLED: "true",
+      RESEND_SANDBOX_RECIPIENTS: "owner@example.test",
+      EMAIL_FROM: "onboarding@resend.dev",
+    }),
+  ).toThrow();
 });

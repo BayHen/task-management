@@ -40,6 +40,18 @@ def manifest():
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_unrestricted_delivery_requires_explicit_unambiguous_opt_in(self):
+        for target in ("stg", "prod"):
+            for fixture in (environment, smtp_environment):
+                values = {**fixture(target), "EMAIL_ALLOW_ALL_RECIPIENTS": "true", "EMAIL_ALLOWED_RECIPIENTS": ""}
+                validate_environment(target, values)
+                for changes in ({"EMAIL_ALLOW_ALL_RECIPIENTS": "TRUE"},
+                                {"EMAIL_ALLOW_ALL_RECIPIENTS": "*"},
+                                {"EMAIL_ALLOWED_RECIPIENTS": "owner@example.test"}):
+                    with self.subTest(target=target, changes=changes), self.assertRaises(CheckFailed):
+                        validate_environment(target, {**values, **changes})
+
+
     @unittest.skipUnless(shutil.which("docker"), "Docker CLI required for Compose rendering; no containers are started")
     def test_sandbox_compose_wiring(self):
         root = Path(__file__).resolve().parents[2]
@@ -73,8 +85,11 @@ class DeploymentTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("docker"), "Docker CLI required for Compose rendering; no containers are started")
     def test_smtp_password_reaches_only_the_worker(self):
         root = Path(__file__).resolve().parents[2]
-        for target in ("stg", "prod"):
+        for target, allow_all in (("stg", "false"), ("stg", "true"), ("prod", "false"), ("prod", "true")):
             values = {**smtp_environment(target), **{role.upper() + "_IMAGE": image for role, image in manifest()["images"].items()}}
+            values["EMAIL_ALLOW_ALL_RECIPIENTS"] = allow_all
+            if allow_all == "true":
+                values["EMAIL_ALLOWED_RECIPIENTS"] = ""
             inherited = {key: value for key, value in os.environ.items() if key not in values and not key.startswith(("COMPOSE_", "TASKFLOW_"))}
             with tempfile.TemporaryDirectory() as directory:
                 env_file = Path(directory) / ".env"
@@ -87,6 +102,7 @@ class DeploymentTests(unittest.TestCase):
                 for service in ("api", "worker"):
                     runtime = services[service]["environment"]
                     self.assertEqual(runtime["EMAIL_PROVIDER"], "smtp")
+                    self.assertEqual(runtime["EMAIL_ALLOW_ALL_RECIPIENTS"], allow_all)
                     self.assertEqual(runtime["EMAIL_ALLOWED_RECIPIENTS"], values["EMAIL_ALLOWED_RECIPIENTS"])
                     self.assertEqual(runtime["SMTP_HOST"], "smtp.gmail.com")
                     self.assertEqual(runtime["EMAIL_FROM"], values["EMAIL_FROM"])
