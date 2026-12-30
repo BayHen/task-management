@@ -16,7 +16,7 @@ from validate import require
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("target", choices=["stg", "prod"])
+    parser.add_argument("target", choices=["stg"])
     parser.add_argument("backup", type=Path)
     parser.add_argument("key", type=Path)
     parser.add_argument("--authorize-recovery-project", action="store_true")
@@ -51,7 +51,7 @@ def main():
                 require(hashlib.file_digest(source, "sha256").hexdigest() == metadata["files"][filename], "Backup integrity failure")
         with tarfile.open(directory / "uploads.tar") as uploads:
             require(all(not Path(member.name).is_absolute() and ".." not in Path(member.name).parts and (member.isfile() or member.isdir()) for member in uploads.getmembers()), "Unsafe upload archive")
-        # No published ports, no production networks and no outbound access.
+        # No published ports, no live networks and no outbound access.
         config = {"services": {"postgres": {"image": "postgres:17-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b", "environment": {"POSTGRES_USER": "recovery", "POSTGRES_DB": "recovery", "POSTGRES_PASSWORD": os.urandom(32).hex()}, "volumes": ["database:/var/lib/postgresql/data", "uploads:/restore"], "networks": ["private"], "mem_limit": "512m", "cpus": 0.25, "healthcheck": {"test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "recovery"], "interval": "2s", "timeout": "2s", "retries": 30}}}, "volumes": {"database": {}, "uploads": {}}, "networks": {"private": {"internal": True}}}
         compose_file = directory / "compose.json"
         compose_file.write_text(json.dumps(config))
@@ -69,4 +69,4 @@ if __name__ == "__main__":
     try:
         main()
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError, tarfile.TarError):
-        raise SystemExit("Restore stopped; production data was not modified. Preserve recovery project for inspection.")
+        raise SystemExit("Restore stopped; live data was not modified. Preserve recovery project for inspection.")

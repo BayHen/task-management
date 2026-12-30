@@ -21,6 +21,7 @@ def records():
 class InspectionTests(unittest.TestCase):
     def setUp(self):
         self.runner = patch("operate.run").start()
+        self.installed = patch("operate.nro_installed", return_value=True).start()
         self.connection = patch("socket.create_connection").start()
         self.addCleanup(patch.stopall)
 
@@ -34,6 +35,21 @@ class InspectionTests(unittest.TestCase):
         template = self.runner.call_args_list[0].args[0][3]
         self.assertIn('index .State "Health"', template)
         self.assertIn('null', template)
+
+    def test_dedicated_host_skips_only_when_no_nro_container_exists(self):
+        self.installed.return_value = False
+        self.assertIsNone(operate.nro_snapshot())
+        self.runner.assert_not_called()
+
+    def test_installed_when_any_container_exists_even_if_stopped(self):
+        patch.stopall()
+        for names, expected in (("", False), ("taskflow-stg-api-1\nmy-nro-web\n", False), ("nro-server\n", True), ("\n".join(operate.NRO), True)):
+            with self.subTest(names=names), patch("operate.run") as runner:
+                runner.return_value.stdout = names
+                self.assertIs(operate.nro_installed(), expected)
+                self.assertIn("--all", runner.call_args.args[0])
+        with patch("operate.run", side_effect=subprocess.CalledProcessError(1, ["docker"])), self.assertRaises(subprocess.CalledProcessError):
+            operate.nro_installed()
 
     def test_invalid_states_fail_closed(self):
         for index, value in [(7, "unhealthy"), (7, "starting"), (7, ""),

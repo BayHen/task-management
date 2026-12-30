@@ -1,4 +1,4 @@
-name: ${TASKFLOW_PROJECT:-taskflow-production}
+name: ${TASKFLOW_PROJECT:-taskflow-staging}
 x-logging: &logging
   driver: json-file
   options: { max-size: "5m", max-file: "2" }

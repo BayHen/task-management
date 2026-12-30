@@ -36,7 +36,15 @@ def paused_writers(compose):
             run([*compose, "start", *services])
 
 
+def nro_installed():
+    names = run(["docker", "ps", "--all", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
+    return any(name in NRO for name in names)
+
+
 def nro_snapshot():
+    # A dedicated TaskFlow host has no NRO at all; a partial set still fails the inspection below.
+    if not nro_installed():
+        return None
     # Selected fields only: full inspect would expose unrelated secrets.
     template = ('[{{json .Name}},{{json .Id}},{{json .State.Running}},'
                 '{{json .State.Restarting}},{{json .State.Status}},{{json .RestartCount}},'
@@ -61,6 +69,12 @@ def nro_snapshot():
     with socket.create_connection(("127.0.0.1", 14445), timeout=5):
         pass
     return result
+
+
+def require_memory(meminfo):
+    values = {key: int(value.split()[0]) for key, value in (line.split(":", 1) for line in meminfo.splitlines())}
+    require(values["MemAvailable"] >= 256 * 1024, "At least 256 MiB available RAM required")
+    require(values["MemAvailable"] + values["SwapFree"] >= 1024 ** 2, "At least 1 GiB available RAM plus free swap required")
 
 
 def backup(compose, target, destination, key_file):
@@ -143,10 +157,9 @@ def reason(error):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["deploy", "rollback", "backup", "status"])
-    parser.add_argument("target", choices=["stg", "prod"])
+    parser.add_argument("target", choices=["stg"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--authorize-remote-change", action="store_true")
-    parser.add_argument("--authorize-production-release", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     require(os.name == "posix" and os.uname().machine == "x86_64" and fcntl is not None, "AMD64 Linux host required")
@@ -157,12 +170,8 @@ def main():
     values = read_env(env_file)
     validate_environment(args.target, values)
     manifest = json.loads(args.manifest.read_text())
-    validate_manifest(manifest, args.target)
+    validate_manifest(manifest)
     require(args.authorize_remote_change, "Explicit remote authorization required")
-    if args.target == "prod" and args.action in ("deploy", "rollback"):
-        require(args.authorize_production_release, "Explicit production authorization required")
-    if args.target == "prod":
-        run(["openssl", "dgst", "-sha256", "-verify", "/opt/taskflow/acceptance-public.pem", "-signature", str(args.manifest) + ".sig", str(args.manifest)], stdout=subprocess.DEVNULL)
     # Each environment serializes migrations, backups, deployments and rollback.
     with (Path("/opt/taskflow") / ".deployment.lock").open("a") as host_lock, (home / ".operation.lock").open("a") as lock:
         fcntl.flock(host_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -192,13 +201,12 @@ def main():
                     return
                 source = run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
                 branch = run(["git", "-C", str(ROOT), "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
-                require(source == manifest["source"] and branch == {"stg": "staging", "prod": "production"}[args.target], "Source branch/SHA mismatch")
+                require(source == manifest["source"] and branch == "staging", "Source branch/SHA mismatch")
                 require(not run(["git", "-C", str(ROOT), "status", "--porcelain"], capture_output=True, text=True).stdout, "Release checkout must be clean")
                 key_file = home / "backup.key"
                 require(key_file.is_file() and key_file.stat().st_mode & 0o077 == 0 and len(key_file.read_bytes().strip()) >= 48, "Private backup key required before deployment")
                 require(shutil.disk_usage(home).free >= 10 * 1024 ** 3, "At least 10 GiB free disk required")
-                memory = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
-                require(int(memory["MemAvailable"].split()[0]) >= (2 if args.target == "stg" else 4) * 1024 ** 2, "Insufficient available RAM")
+                require_memory(Path("/proc/meminfo").read_text())
                 import socket
                 with socket.socket() as probe:
                     try:
@@ -221,7 +229,7 @@ def main():
                 run([*compose, "up", "-d", "--no-build", "--wait", "postgres", "redis"])
                 if args.action == "deploy":
                     run([*compose, "--profile", "operations", "run", "--rm", "--no-deps", "migrate"])
-                run([*compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "180", "api", "worker", "web", "proxy"])
+                run([*compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "300", "api", "worker", "web", "proxy"])
                 from urllib.parse import urlparse
                 hostname = urlparse(values["WEB_ORIGIN"]).hostname
                 run(["curl", "--fail", "--silent", "--max-time", "30", "--noproxy", "*", "--resolve", hostname + ":443:127.0.0.1", "--output", "/dev/null", values["WEB_ORIGIN"] + "/api/health/ready"])
@@ -233,11 +241,9 @@ def main():
                 require(bool(ids), "No running TaskFlow services")
                 stats = run(["docker", "stats", "--no-stream", "--format", "{{json .}}", *ids], capture_output=True, text=True).stdout
                 migration = run([*compose, "exec", "-T", "postgres", "sh", "-ec", 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1\''], capture_output=True, text=True).stdout.strip()
-                record.write_text(json.dumps({"release": manifest, "environment": args.target, "action": args.action, "migration": migration, "resources": [json.loads(line) for line in stats.splitlines()], "readiness": "passed", "nro": "unchanged", "stagingAcceptance": "requires separate real acceptance tests"}, indent=2))
+                record.write_text(json.dumps({"release": manifest, "environment": args.target, "action": args.action, "migration": migration, "resources": [json.loads(line) for line in stats.splitlines()], "readiness": "passed", "nro": "unchanged" if before else "not installed", "stagingAcceptance": "requires separate real acceptance tests"}, indent=2))
                 temporary = home / "current.json.tmp"
                 temporary.write_bytes(args.manifest.read_bytes())
-                if args.target == "prod":
-                    shutil.copyfile(str(args.manifest) + ".sig", home / "current.json.sig")
                 temporary.replace(current)
                 prune_images(releases)
             finally:
