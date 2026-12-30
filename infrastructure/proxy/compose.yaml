@@ -18,7 +18,7 @@ services:
     security_opt: [no-new-privileges:true]
     logging:
       driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+      options: { max-size: "5m", max-file: "2" }
 volumes:
   certificates:
   configuration:

@@ -101,6 +101,29 @@ def backup(compose, target, destination, key_file):
     return encrypted
 
 
+def prune_images(releases):
+    """Keep the running release and the previous different one; a cleanup failure never fails the release."""
+    try:
+        kept = []
+        for record in sorted(releases.glob("*.json"), reverse=True):
+            images = json.loads(record.read_text())["release"]["images"]
+            if images not in kept:
+                kept.append(images)
+            if len(kept) == 2:
+                break
+        keep = {image for images in kept for image in images.values()}
+        repositories = {image.split("@")[0] for image in keep}
+        listed = run(["docker", "images", "--digests", "--format", "{{.Repository}}@{{.Digest}}"], capture_output=True, text=True).stdout.split()
+        for image in sorted(set(listed) - keep):
+            repository, _, digest = image.partition("@")
+            if repository in repositories and digest.startswith("sha256:"):
+                # No --force: Docker itself refuses to remove an image a container still uses.
+                if subprocess.run(["docker", "image", "rm", image], check=False, capture_output=True).returncode:
+                    print("Old image not removed: " + image)
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print("Old image cleanup skipped: " + reason(error))
+
+
 def reason(error):
     """Expose only approved diagnostic fields, never arbitrary exception text."""
     if isinstance(error, CheckFailed):
@@ -216,6 +239,7 @@ def main():
                 if args.target == "prod":
                     shutil.copyfile(str(args.manifest) + ".sig", home / "current.json.sig")
                 temporary.replace(current)
+                prune_images(releases)
             finally:
                 require(nro_snapshot() == before, "NRO state changed; inspect immediately without restarting NRO")
 

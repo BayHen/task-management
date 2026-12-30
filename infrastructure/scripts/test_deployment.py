@@ -221,6 +221,34 @@ class DeploymentTests(unittest.TestCase):
 
 
 class OperationDiagnosticTests(unittest.TestCase):
+    def test_prune_keeps_running_and_previous_release_only(self):
+        def images(digit):
+            return {role: image[:-64] + digit * 64 for role, image in manifest()["images"].items()}
+        other = ["ghcr.io/other/taskflow-api@sha256:" + "1" * 64, "nginx@sha256:" + "1" * 64, "ghcr.io/bayhen/taskflow-api@<none>"]
+        listed = [image for digit in "123" for image in images(digit).values()] + other
+        with tempfile.TemporaryDirectory() as directory, patch("operate.subprocess.run") as runner:
+            releases = Path(directory)
+            # Release 3 was deployed twice; release 2 must stay available for rollback.
+            for stamp, digit in enumerate("1233"):
+                (releases / f"2026010{stamp}.json").write_text(json.dumps({"release": {"images": images(digit)}}))
+            runner.return_value.stdout = "\n".join(listed)
+            runner.return_value.returncode = 0
+            operate.prune_images(releases)
+            commands = [call.args[0] for call in runner.call_args_list]
+            self.assertEqual({command[-1] for command in commands[1:]}, set(images("1").values()))
+            self.assertTrue(all(command[:-1] == ["docker", "image", "rm"] for command in commands[1:]))
+            with patch("builtins.print") as printed:
+                runner.return_value.returncode = 1
+                operate.prune_images(releases)
+                self.assertEqual(printed.call_count, 4)
+                printed.reset_mock()
+                runner.side_effect = subprocess.CalledProcessError(1, ["docker", "synthetic-secret"])
+                operate.prune_images(releases)
+                (releases / "20260109.json").write_text("synthetic-secret")
+                operate.prune_images(releases)
+            self.assertEqual(printed.call_count, 2)
+            self.assertNotIn("synthetic-secret", str(printed.call_args_list))
+
     def test_require_message_is_preserved_and_valueerror_compatible(self):
         with self.assertRaises(ValueError) as caught:
             require(False, "Environment mismatch")

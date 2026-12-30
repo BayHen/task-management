@@ -34,16 +34,8 @@ ARG NEXT_PUBLIC_API_URL=/api
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 RUN DATABASE_URL=postgresql://build:build@localhost:5432/build pnpm db:generate && pnpm --filter @taskflow/api build && pnpm --filter @taskflow/web build
 RUN mkdir -p apps/web/public && pnpm --filter @taskflow/api deploy --prod --legacy /runtime/api
-RUN pnpm --filter @taskflow/api deploy --legacy /runtime/migrate
-RUN node infrastructure/scripts/copy-sharp.cjs
+RUN node infrastructure/scripts/copy-sharp.cjs && find /runtime/api/node_modules -name '*.map' -type f -delete
 RUN node -e "const fs=require('node:fs');const path=require('node:path');const createRequire=require('node:module').createRequire;const source=createRequire(require.resolve('@prisma/client/package.json',{paths:['/app/apps/api']}));const runtime=createRequire(require.resolve('@prisma/client/package.json',{paths:['/runtime/api']}));fs.cpSync(path.dirname(source.resolve('.prisma/client/default')),path.dirname(runtime.resolve('.prisma/client/default')),{recursive:true});require('node:assert/strict').ok(runtime('@prisma/client').TaskStatus.TODO);"
-
-FROM runtime AS migrate
-ENV NODE_ENV=production
-COPY --from=build --chown=node:node /runtime/migrate/node_modules ./node_modules
-COPY --from=build --chown=node:node /app/apps/api/prisma ./prisma
-USER node
-CMD ["node", "node_modules/prisma/build/index.js", "migrate", "deploy"]
 
 FROM runtime AS api
 ENV NODE_ENV=production PORT=4000 STORAGE_DIR=/data/uploads
@@ -55,6 +47,13 @@ USER node
 EXPOSE 4000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s CMD node -e "fetch('http://127.0.0.1:4000/api/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "dist/main.js"]
+
+# Reuses the API image, which already ships the Prisma CLI, so migrations add almost no disk on the VPS.
+FROM api AS migrate
+COPY --from=build --chown=node:node /app/apps/api/prisma ./prisma
+RUN cd node_modules && ln -s .pnpm/prisma@*/node_modules/prisma prisma && test -f prisma/build/index.js
+HEALTHCHECK NONE
+CMD ["node", "node_modules/prisma/build/index.js", "migrate", "deploy"]
 
 FROM runtime AS web
 ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0
