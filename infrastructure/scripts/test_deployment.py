@@ -245,6 +245,12 @@ class OperationDiagnosticTests(unittest.TestCase):
             self.assertEqual(printed.call_count, 2)
             self.assertNotIn("synthetic-secret", str(printed.call_args_list))
 
+    def test_import_and_backup_argument_go_together(self):
+        for arguments in (["import", "stg", "manifest"], ["deploy", "stg", "manifest", "--backup", "file"]):
+            with self.subTest(action=arguments[0]), patch.object(sys, "argv", ["operate.py", *arguments]), self.assertRaises(CheckFailed) as caught:
+                operate.main()
+            self.assertIn("Import needs --backup", str(caught.exception))
+
     def test_require_message_is_preserved_and_valueerror_compatible(self):
         with self.assertRaises(ValueError) as caught:
             require(False, "Environment mismatch")

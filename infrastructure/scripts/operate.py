@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from restore import opened_backup
 from validate import CheckFailed, read_env, require, validate_environment, validate_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -115,6 +116,28 @@ def backup(compose, target, destination, key_file):
     return encrypted
 
 
+def import_backup(compose, target, archive, key_file):
+    """Load a backup from another host into this environment, only while its database and uploads are empty."""
+    uploads = [*compose, "run", "--rm", "--no-deps", "-T", "--entrypoint"]
+    with opened_backup(target, archive, key_file, archive.parent) as directory:
+        run([*compose, "up", "-d", "--no-build", "--wait", "postgres"])
+        # On a new volume the health check can pass on the image's temporary setup server, which never listens on TCP.
+        run([*compose, "exec", "-T", "postgres", "sh", "-ec", 'for attempt in $(seq 60); do pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" && exit 0; sleep 1; done; exit 1'])
+        tables = run([*compose, "exec", "-T", "postgres", "sh", "-ec", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN (\'pg_catalog\', \'information_schema\')"'], capture_output=True, text=True).stdout.strip()
+        require(tables == "0", "Import requires an empty database")
+        require(not run([*uploads, "ls", "api", "-A", "/data/uploads"], capture_output=True, text=True).stdout.strip(), "Import requires an empty upload volume")
+        try:
+            with (directory / "uploads.tar").open("rb") as source:
+                run([*uploads, "tar", "api", "-C", "/data/uploads", "-xf", "-"], stdin=source)
+            # Last and in one transaction: a failed import never leaves a usable-looking database.
+            with (directory / "database.dump").open("rb") as source:
+                run([*compose, "exec", "-T", "postgres", "sh", "-ec", 'pg_restore --single-transaction --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"'], stdin=source)
+        except BaseException:
+            # The volume was empty above, so only files from this attempt are removed and a retry can start clean.
+            run([*uploads, "find", "api", "/data/uploads", "-mindepth", "1", "-delete"])
+            raise
+
+
 def prune_images(releases):
     """Keep the running release and the previous different one; a cleanup failure never fails the release."""
     try:
@@ -156,11 +179,13 @@ def reason(error):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["deploy", "rollback", "backup", "status"])
+    parser.add_argument("action", choices=["deploy", "rollback", "backup", "import", "status"])
     parser.add_argument("target", choices=["stg"])
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--backup", type=Path, help="encrypted backup to import on a host that was never deployed")
     parser.add_argument("--authorize-remote-change", action="store_true")
     args = parser.parse_args()
+    require((args.action == "import") == (args.backup is not None), "Import needs --backup; other actions reject it")
     os.umask(0o077)
     require(os.name == "posix" and os.uname().machine == "x86_64" and fcntl is not None, "AMD64 Linux host required")
     home = Path("/opt/taskflow") / args.target
@@ -198,6 +223,11 @@ def main():
                     return
                 if args.action == "backup":
                     print(backup(compose, args.target, Path("/opt/taskflow/backups") / args.target, home / "backup.key"))
+                    return
+                if args.action == "import":
+                    require(not (home / "current.json").exists(), "Import refused: this host already has a release")
+                    import_backup(compose, args.target, args.backup, home / "backup.key")
+                    print("Backup imported; deploy the release next to apply newer migrations")
                     return
                 source = run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
                 branch = run(["git", "-C", str(ROOT), "branch", "--show-current"], capture_output=True, text=True).stdout.strip()

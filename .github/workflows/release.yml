@@ -158,6 +158,13 @@ jobs:
           [[ "$SSH_HOST" =~ ^[A-Za-z0-9.:-]+$ && "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
           test "$(jq -r .source candidate/release.json)" = "$SOURCE_SHA"
           test "$(gh api "repos/${{ github.repository }}/git/ref/heads/staging" --jq .object.sha)" = "$SOURCE_SHA"
+      - name: Verify the live domain points at the deploy host
+        # After a move to another VPS this stops a deploy to a host that no longer serves the site.
+        run: |
+          live=$(getent ahostsv4 "${LIVE_URL#https://}" | awk '{print $1}' | sort -u)
+          host=$(getent ahostsv4 "$SSH_HOST" | awk '{print $1}' | sort -u)
+          test -n "$live"
+          test "$live" = "$host" || { echo 'Live domain and deploy host differ; update DNS or the staging SSH secrets'; exit 1; }
       - name: Configure pinned SSH identity
         env:
           SSH_KEY: ${{ secrets.TASKFLOW_SSH_KEY }}
