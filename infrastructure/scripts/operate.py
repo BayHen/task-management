@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from restore import opened_backup
 from validate import CheckFailed, read_env, require, validate_environment, validate_manifest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,7 +37,15 @@ def paused_writers(compose):
             run([*compose, "start", *services])
 
 
+def nro_installed():
+    names = run(["docker", "ps", "--all", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split()
+    return any(name in NRO for name in names)
+
+
 def nro_snapshot():
+    # A dedicated TaskFlow host has no NRO at all; a partial set still fails the inspection below.
+    if not nro_installed():
+        return None
     # Selected fields only: full inspect would expose unrelated secrets.
     template = ('[{{json .Name}},{{json .Id}},{{json .State.Running}},'
                 '{{json .State.Restarting}},{{json .State.Status}},{{json .RestartCount}},'
@@ -61,6 +70,12 @@ def nro_snapshot():
     with socket.create_connection(("127.0.0.1", 14445), timeout=5):
         pass
     return result
+
+
+def require_memory(meminfo):
+    values = {key: int(value.split()[0]) for key, value in (line.split(":", 1) for line in meminfo.splitlines())}
+    require(values["MemAvailable"] >= 256 * 1024, "At least 256 MiB available RAM required")
+    require(values["MemAvailable"] + values["SwapFree"] >= 1024 ** 2, "At least 1 GiB available RAM plus free swap required")
 
 
 def backup(compose, target, destination, key_file):
@@ -101,6 +116,51 @@ def backup(compose, target, destination, key_file):
     return encrypted
 
 
+def import_backup(compose, target, archive, key_file):
+    """Load a backup from another host into this environment, only while its database and uploads are empty."""
+    uploads = [*compose, "run", "--rm", "--no-deps", "-T", "--entrypoint"]
+    with opened_backup(target, archive, key_file, archive.parent) as directory:
+        run([*compose, "up", "-d", "--no-build", "--wait", "postgres"])
+        # On a new volume the health check can pass on the image's temporary setup server, which never listens on TCP.
+        run([*compose, "exec", "-T", "postgres", "sh", "-ec", 'for attempt in $(seq 60); do pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" && exit 0; sleep 1; done; exit 1'])
+        tables = run([*compose, "exec", "-T", "postgres", "sh", "-ec", 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN (\'pg_catalog\', \'information_schema\')"'], capture_output=True, text=True).stdout.strip()
+        require(tables == "0", "Import requires an empty database")
+        require(not run([*uploads, "ls", "api", "-A", "/data/uploads"], capture_output=True, text=True).stdout.strip(), "Import requires an empty upload volume")
+        try:
+            with (directory / "uploads.tar").open("rb") as source:
+                run([*uploads, "tar", "api", "-C", "/data/uploads", "-xf", "-"], stdin=source)
+            # Last and in one transaction: a failed import never leaves a usable-looking database.
+            with (directory / "database.dump").open("rb") as source:
+                run([*compose, "exec", "-T", "postgres", "sh", "-ec", 'pg_restore --single-transaction --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"'], stdin=source)
+        except BaseException:
+            # The volume was empty above, so only files from this attempt are removed and a retry can start clean.
+            run([*uploads, "find", "api", "/data/uploads", "-mindepth", "1", "-delete"])
+            raise
+
+
+def prune_images(releases):
+    """Keep the running release and the previous different one; a cleanup failure never fails the release."""
+    try:
+        kept = []
+        for record in sorted(releases.glob("*.json"), reverse=True):
+            images = json.loads(record.read_text())["release"]["images"]
+            if images not in kept:
+                kept.append(images)
+            if len(kept) == 2:
+                break
+        keep = {image for images in kept for image in images.values()}
+        repositories = {image.split("@")[0] for image in keep}
+        listed = run(["docker", "images", "--digests", "--format", "{{.Repository}}@{{.Digest}}"], capture_output=True, text=True).stdout.split()
+        for image in sorted(set(listed) - keep):
+            repository, _, digest = image.partition("@")
+            if repository in repositories and digest.startswith("sha256:"):
+                # No --force: Docker itself refuses to remove an image a container still uses.
+                if subprocess.run(["docker", "image", "rm", image], check=False, capture_output=True).returncode:
+                    print("Old image not removed: " + image)
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print("Old image cleanup skipped: " + reason(error))
+
+
 def reason(error):
     """Expose only approved diagnostic fields, never arbitrary exception text."""
     if isinstance(error, CheckFailed):
@@ -119,12 +179,13 @@ def reason(error):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["deploy", "rollback", "backup", "status"])
-    parser.add_argument("target", choices=["stg", "prod"])
+    parser.add_argument("action", choices=["deploy", "rollback", "backup", "import", "status"])
+    parser.add_argument("target", choices=["stg"])
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--backup", type=Path, help="encrypted backup to import on a host that was never deployed")
     parser.add_argument("--authorize-remote-change", action="store_true")
-    parser.add_argument("--authorize-production-release", action="store_true")
     args = parser.parse_args()
+    require((args.action == "import") == (args.backup is not None), "Import needs --backup; other actions reject it")
     os.umask(0o077)
     require(os.name == "posix" and os.uname().machine == "x86_64" and fcntl is not None, "AMD64 Linux host required")
     home = Path("/opt/taskflow") / args.target
@@ -134,12 +195,8 @@ def main():
     values = read_env(env_file)
     validate_environment(args.target, values)
     manifest = json.loads(args.manifest.read_text())
-    validate_manifest(manifest, args.target)
+    validate_manifest(manifest)
     require(args.authorize_remote_change, "Explicit remote authorization required")
-    if args.target == "prod" and args.action in ("deploy", "rollback"):
-        require(args.authorize_production_release, "Explicit production authorization required")
-    if args.target == "prod":
-        run(["openssl", "dgst", "-sha256", "-verify", "/opt/taskflow/acceptance-public.pem", "-signature", str(args.manifest) + ".sig", str(args.manifest)], stdout=subprocess.DEVNULL)
     # Each environment serializes migrations, backups, deployments and rollback.
     with (Path("/opt/taskflow") / ".deployment.lock").open("a") as host_lock, (home / ".operation.lock").open("a") as lock:
         fcntl.flock(host_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -167,15 +224,19 @@ def main():
                 if args.action == "backup":
                     print(backup(compose, args.target, Path("/opt/taskflow/backups") / args.target, home / "backup.key"))
                     return
+                if args.action == "import":
+                    require(not (home / "current.json").exists(), "Import refused: this host already has a release")
+                    import_backup(compose, args.target, args.backup, home / "backup.key")
+                    print("Backup imported; deploy the release next to apply newer migrations")
+                    return
                 source = run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
                 branch = run(["git", "-C", str(ROOT), "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
-                require(source == manifest["source"] and branch == {"stg": "staging", "prod": "production"}[args.target], "Source branch/SHA mismatch")
+                require(source == manifest["source"] and branch == "staging", "Source branch/SHA mismatch")
                 require(not run(["git", "-C", str(ROOT), "status", "--porcelain"], capture_output=True, text=True).stdout, "Release checkout must be clean")
                 key_file = home / "backup.key"
                 require(key_file.is_file() and key_file.stat().st_mode & 0o077 == 0 and len(key_file.read_bytes().strip()) >= 48, "Private backup key required before deployment")
                 require(shutil.disk_usage(home).free >= 10 * 1024 ** 3, "At least 10 GiB free disk required")
-                memory = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
-                require(int(memory["MemAvailable"].split()[0]) >= (2 if args.target == "stg" else 4) * 1024 ** 2, "Insufficient available RAM")
+                require_memory(Path("/proc/meminfo").read_text())
                 import socket
                 with socket.socket() as probe:
                     try:
@@ -198,7 +259,7 @@ def main():
                 run([*compose, "up", "-d", "--no-build", "--wait", "postgres", "redis"])
                 if args.action == "deploy":
                     run([*compose, "--profile", "operations", "run", "--rm", "--no-deps", "migrate"])
-                run([*compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "180", "api", "worker", "web", "proxy"])
+                run([*compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "300", "api", "worker", "web", "proxy"])
                 from urllib.parse import urlparse
                 hostname = urlparse(values["WEB_ORIGIN"]).hostname
                 run(["curl", "--fail", "--silent", "--max-time", "30", "--noproxy", "*", "--resolve", hostname + ":443:127.0.0.1", "--output", "/dev/null", values["WEB_ORIGIN"] + "/api/health/ready"])
@@ -210,12 +271,11 @@ def main():
                 require(bool(ids), "No running TaskFlow services")
                 stats = run(["docker", "stats", "--no-stream", "--format", "{{json .}}", *ids], capture_output=True, text=True).stdout
                 migration = run([*compose, "exec", "-T", "postgres", "sh", "-ec", 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc \'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1\''], capture_output=True, text=True).stdout.strip()
-                record.write_text(json.dumps({"release": manifest, "environment": args.target, "action": args.action, "migration": migration, "resources": [json.loads(line) for line in stats.splitlines()], "readiness": "passed", "nro": "unchanged", "stagingAcceptance": "requires separate real acceptance tests"}, indent=2))
+                record.write_text(json.dumps({"release": manifest, "environment": args.target, "action": args.action, "migration": migration, "resources": [json.loads(line) for line in stats.splitlines()], "readiness": "passed", "nro": "unchanged" if before else "not installed", "stagingAcceptance": "requires separate real acceptance tests"}, indent=2))
                 temporary = home / "current.json.tmp"
                 temporary.write_bytes(args.manifest.read_bytes())
-                if args.target == "prod":
-                    shutil.copyfile(str(args.manifest) + ".sig", home / "current.json.sig")
                 temporary.replace(current)
+                prune_images(releases)
             finally:
                 require(nro_snapshot() == before, "NRO state changed; inspect immediately without restarting NRO")
 

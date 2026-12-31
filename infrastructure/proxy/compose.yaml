@@ -13,12 +13,12 @@ services:
       - certificates:/data
       - configuration:/config
     restart: unless-stopped
-    mem_limit: 192m
+    mem_limit: 64m
     cpus: 0.25
     security_opt: [no-new-privileges:true]
     logging:
       driver: json-file
-      options: { max-size: "10m", max-file: "3" }
+      options: { max-size: "5m", max-file: "2" }
 volumes:
   certificates:
   configuration:

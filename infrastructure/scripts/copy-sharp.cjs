@@ -20,11 +20,9 @@ const source = path.join(
   "sharp-linux-x64-0.35.6.node",
 );
 assert.ok(fs.statSync(source).isFile());
-for (const directory of ["/runtime/api", "/runtime/migrate"]) {
-  const target = path.join(root(directory), "src/build/Release");
-  fs.mkdirSync(target, { recursive: true });
-  fs.copyFileSync(source, path.join(target, path.basename(source)));
-}
+const target = path.join(root("/runtime/api"), "src/build/Release");
+fs.mkdirSync(target, { recursive: true });
+fs.copyFileSync(source, path.join(target, path.basename(source)));
 // Next's standalone tracing does not retain a locally compiled Sharp addon.
 function copyPackage(name, from, modules) {
   const sourceRoot = root(from, name);
@@ -55,11 +53,7 @@ const webBinary = path.join(
 fs.mkdirSync(path.dirname(webBinary), { recursive: true });
 fs.copyFileSync(source, webBinary);
 // The compiled addon replaces the incompatible optional Linux x64 prebuilts.
-for (const directory of [
-  "/runtime/api",
-  "/runtime/migrate",
-  "/app/apps/web/.next/standalone",
-]) {
+for (const directory of ["/runtime/api", "/app/apps/web/.next/standalone"]) {
   const store = path.join(directory, "node_modules/.pnpm");
   for (const executable of [
     "node_modules/node-gyp",

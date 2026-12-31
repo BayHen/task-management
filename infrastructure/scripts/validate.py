@@ -46,7 +46,7 @@ def parse_sender(value):
     return mailbox.lower()
 
 
-def validate_email(target, values):
+def validate_email(values):
     sender = parse_sender(values.get("EMAIL_FROM", ""))
     name = values.get("EMAIL_FROM_NAME", "TaskFlow").strip()
     require(1 <= len(name) <= 80, "Invalid sender display name")
@@ -60,7 +60,7 @@ def validate_email(target, values):
         require(enabled == "false" and not values.get("EMAIL_ALLOWED_RECIPIENTS", ""),
                 "Unrestricted delivery requires an empty allowlist and sandbox disabled")
     if enabled == "true":
-        require(target == "stg" and sender == "onboarding@resend.dev", "Sandbox requires STG and the Resend sandbox sender")
+        require(sender == "onboarding@resend.dev", "Sandbox requires the Resend sandbox sender")
         require(bool(recipients), "Explicit sandbox recipients required")
         for recipient in recipients.split(","):
             require(parse_sender(recipient) == recipient.lower(), "Sandbox recipients must be bare mailboxes")
@@ -70,9 +70,9 @@ def validate_email(target, values):
 
 
 def validate_environment(target, values):
-    require(target in ("stg", "prod"), "Remote DEV is prohibited")
+    require(target == "stg", "Only STG is deployable")
     require(values.get("TASKFLOW_ENV") == target, "Environment mismatch")
-    require(values.get("TASKFLOW_PORT") == {"stg": "18081", "prod": "18082"}[target], "Port mismatch")
+    require(values.get("TASKFLOW_PORT") == "18081", "Port mismatch")
     for key, size in (("POSTGRES_PASSWORD", 64), ("REDIS_PASSWORD", 64), ("JWT_SECRET", 96)):
         require(re.fullmatch(r"[a-f0-9]{%d,}" % size, values.get(key, "")), "Invalid " + key)
     require(len({values[k] for k in ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "JWT_SECRET")}) == 3, "Secrets must differ")
@@ -87,7 +87,7 @@ def validate_environment(target, values):
             and not origin.hostname.endswith(".example.com"), "Set an owned HTTPS hostname")
     require(values.get("TRUST_PROXY_HOPS") == "1", "Exactly one trusted application proxy required")
     require(re.fullmatch(r"[\w-]+\.apps\.googleusercontent\.com", values.get("GOOGLE_CLIENT_ID", "")), "Google client ID required")
-    validate_email(target, values)
+    validate_email(values)
     provider = values.get("EMAIL_PROVIDER", "resend")
     require(provider in ("resend", "smtp"), "Unsupported email provider")
     if provider == "smtp":
@@ -126,18 +126,13 @@ def validate_smtp(values):
         require(re.fullmatch(r"[1-9][0-9]{0,5}", value) and int(value) <= maximum, "Invalid " + key)
 
 
-def validate_manifest(manifest, target):
+def validate_manifest(manifest):
     require(manifest.get("schema") == 1, "Unsupported release manifest")
     require(re.fullmatch(r"[a-f0-9]{40}", manifest.get("source", "")), "Full source SHA required")
     require(set(manifest.get("images", {})) == {"api", "web", "worker", "migrate"}, "Missing release image")
     for role, image in manifest["images"].items():
         require(re.fullmatch(r"ghcr\.io/[a-z0-9_.-]+/taskflow-" + role + r"@sha256:[a-f0-9]{64}", image), "Invalid immutable " + role + " image")
     require(manifest.get("platform") == "linux/amd64", "AMD64 release required")
-    if target == "prod":
-        acceptance = manifest.get("stagingAcceptance", {})
-        require(acceptance.get("status") == "passed" and acceptance.get("source") == manifest["source"]
-                and acceptance.get("images") == manifest["images"]
-                and bool(acceptance.get("migration")) and bool(acceptance.get("evidence")), "Verified staging acceptance required")
 
 
 def validate_gateway(values):
@@ -154,7 +149,7 @@ def validate_gateway(values):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("target", choices=["stg", "prod", "gateway"])
+    parser.add_argument("target", choices=["stg", "gateway"])
     parser.add_argument("env_file", type=Path)
     parser.add_argument("manifest", nargs="?", type=Path)
     args = parser.parse_args()
@@ -166,7 +161,7 @@ def main():
     else:
         validate_environment(args.target, values)
         if args.manifest:
-            validate_manifest(json.loads(args.manifest.read_text()), args.target)
+            validate_manifest(json.loads(args.manifest.read_text()))
     print("Deployment inputs validated")
 
 

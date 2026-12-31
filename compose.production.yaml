@@ -1,7 +1,7 @@
-name: ${TASKFLOW_PROJECT:-taskflow-production}
+name: ${TASKFLOW_PROJECT:-taskflow-staging}
 x-logging: &logging
   driver: json-file
-  options: { max-size: "10m", max-file: "3" }
+  options: { max-size: "5m", max-file: "2" }
 services:
   postgres:
     logging: *logging
